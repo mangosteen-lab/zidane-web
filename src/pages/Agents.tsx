@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import type { Agent } from "../lib/types";
 import {
   Banner, Capacity, Dot, Empty, ErrorBanner, Labels, Loading, Modal, Since,
   useLoad, usePoll,
 } from "../components/common";
+import { ConfirmButton } from "../components/forms";
 
 export default function Agents() {
   const { data, error, loading, reload } = useLoad(
@@ -12,12 +13,47 @@ export default function Agents() {
   const [selected, setSelected] = useState<Agent | null>(null);
   const [install, setInstall] = useState<Record<string, string> | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const [sweeping, setSweeping] = useState(false);
+  const [sweepResult, setSweepResult] = useState<string | null>(null);
   usePoll(reload, 5000);
 
   const agents = data?.items ?? [];
   const online = agents.filter((a) => a.status === "ONLINE");
+  // DRAINING agents are still connected — they are finishing work, not gone.
+  const offline = agents.filter((a) => a.status === "OFFLINE");
   const totalCapacity = online.reduce((sum, a) => sum + a.capacity, 0);
   const inFlight = online.reduce((sum, a) => sum + a.in_flight, 0);
+
+  /**
+   * Remove every disconnected agent.
+   *
+   * Deliberately not `force`: the backend refuses to delete an agent with tasks still in
+   * flight, and a machine that dropped mid-task is exactly the one whose record should
+   * not vanish. Those are reported instead, so the count always matches what happened.
+   */
+  async function removeOffline() {
+    setSweeping(true);
+    setActionError(null);
+    setSweepResult(null);
+    let removed = 0;
+    const skipped: string[] = [];
+    // Sequential: a fleet-wide sweep firing hundreds of parallel deletes at the backend
+    // is a worse failure than a slightly slower button.
+    for (const agent of offline) {
+      try {
+        await api.del(`/agents/${agent.agent_id}`);
+        removed += 1;
+      } catch (exc) {
+        const reason = exc instanceof ApiError ? exc.message : String(exc);
+        skipped.push(`${agent.name}: ${reason}`);
+      }
+    }
+    setSweepResult(
+      `Removed ${removed} disconnected agent${removed === 1 ? "" : "s"}.` +
+      (skipped.length ? ` Kept ${skipped.length}: ${skipped.join("; ")}` : ""));
+    setSweeping(false);
+    reload();
+  }
 
   async function act(fn: () => Promise<unknown>) {
     setActionError(null);
@@ -38,13 +74,24 @@ export default function Agents() {
             {online.length} online · {inFlight}/{totalCapacity} slots in use
           </div>
         </div>
-        <button onClick={() => api.get("/agents/install").then(setInstall as never)}>
-          Install an agent
-        </button>
+        <div className="row">
+          {offline.length > 0 && (
+            <ConfirmButton
+              label={`Remove ${offline.length} disconnected`}
+              confirmLabel={`Remove ${offline.length}?`}
+              disabled={sweeping}
+              onConfirm={removeOffline}
+            />
+          )}
+          <button onClick={() => api.get("/agents/install").then(setInstall as never)}>
+            Install an agent
+          </button>
+        </div>
       </div>
 
       <ErrorBanner error={error} />
       <ErrorBanner error={actionError} />
+      {sweepResult && <Banner kind="ok">{sweepResult}</Banner>}
 
       {loading && !data ? (
         <Loading />

@@ -96,6 +96,15 @@ src/
   pages/Chat.tsx        assistant with the approval gate
 ```
 
+## Agents
+
+**Remove disconnected** sweeps every agent the backend reports as `OFFLINE`. It is not a
+force-delete: the API refuses an agent with tasks still in flight, and a machine that
+dropped mid-task is exactly the record you do not want disappearing — those are kept and
+named in the result, so the count always matches what happened. `DRAINING` agents are
+still connected (finishing work) and are never touched. Deleting an agent needs the admin
+role or higher; the button is visible to everyone and the API reports the refusal.
+
 ## Sign-up
 
 `/signup` creates an account and lands straight in the console — the endpoint returns the
