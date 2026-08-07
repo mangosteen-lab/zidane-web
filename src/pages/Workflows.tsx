@@ -6,6 +6,7 @@ import {
   Banner, Empty, ErrorBanner, Loading, Modal, useLoad,
 } from "../components/common";
 import { ConfirmButton } from "../components/forms";
+import { HubPicker, hubName, useHubs, withHub } from "../components/hubs";
 
 const TEMPLATE = `name: my-workflow
 inputs:
@@ -31,6 +32,7 @@ export default function Workflows() {
   const [editing, setEditing] = useState<Workflow | "new" | null>(null);
   const [running, setRunning] = useState<Workflow | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const { data: hubData } = useHubs();
 
   const items = data?.items ?? [];
 
@@ -83,7 +85,9 @@ export default function Workflows() {
                       </span>
                     ))}
                   </td>
-                  <td className="small muted">{workflow.hub_id}</td>
+                  <td className="small muted">
+                    {hubName(hubData?.items ?? [], workflow.hub_id)}
+                  </td>
                   <td>
                     <div className="row">
                       <button className="sm primary" onClick={() => setRunning(workflow)}>
@@ -125,6 +129,7 @@ function WorkflowEditor({
     workflow ? JSON.stringify(stripServerFields(workflow), null, 2) : TEMPLATE);
   const [validation, setValidation] = useState<Validation | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [hubId, setHubId] = useState(workflow?.hub_id ?? "local");
 
   function parse(): Record<string, unknown> | null {
     const text = source.trim();
@@ -157,7 +162,7 @@ function WorkflowEditor({
     if (!parsed) return;
     try {
       if (workflow) await api.put(`/workflows/${workflow.workflow_id}`, parsed);
-      else await api.post("/workflows", parsed);
+      else await api.post(withHub("/workflows", hubId), parsed);
       onSaved();
     } catch (exc) {
       setError(exc);
@@ -174,6 +179,8 @@ function WorkflowEditor({
   return (
     <Modal title={workflow ? `Edit ${workflow.name}` : "New workflow"} onClose={onClose}>
       <ErrorBanner error={error} />
+
+      {!workflow && <HubPicker value={hubId} onChange={setHubId} />}
 
       {validation && (
         <>

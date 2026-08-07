@@ -4,6 +4,7 @@ import type { ConfigMap, Hub, Schedule, Script, Skill } from "../lib/types";
 import {
   Banner, Empty, ErrorBanner, Loading, Modal, Since, useLoad,
 } from "../components/common";
+import { HubPicker, hubName, useHubs, withHub } from "../components/hubs";
 import {
   ConfirmButton, EntryRows, IOParamRows, KeyValueRows, type Entry, type IOParam,
 } from "../components/forms";
@@ -16,25 +17,58 @@ export function Hubs() {
   const { data, error, loading, reload } = useLoad(
     () => api.get<{ items: Hub[] }>("/hubs"));
   const [busy, setBusy] = useState("");
+  const [editing, setEditing] = useState<Hub | "new" | null>(null);
+  const [exporting, setExporting] = useState<Hub | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
 
-  async function sync(hub: Hub, direction: "import" | "export") {
+  async function importHub(hub: Hub) {
     setBusy(hub.hub_id);
     setResult(null);
     setActionError(null);
     try {
       const body = await api.post<{ counts: Record<string, number> }>(
-        `/hubs/${hub.hub_id}/${direction}`,
-        direction === "export" ? { message: "chore: update from zidane" } : undefined);
+        `/hubs/${hub.hub_id}/import`);
       const counts = Object.entries(body.counts ?? {})
         .map(([action, n]) => `${n} ${action}`).join(", ");
-      setResult(`${direction} of ${hub.name}: ${counts || "nothing to do"}`);
+      setResult(`Import of ${hub.name}: ${counts || "nothing to do"}`);
       reload();
     } catch (exc) {
       setActionError(exc);
     } finally {
       setBusy("");
+    }
+  }
+
+  async function exportHub(hub: Hub, folderPath: string) {
+    setBusy(hub.hub_id);
+    setResult(null);
+    setActionError(null);
+    try {
+      const body = await api.post<{ counts: Record<string, number> }>(
+        `/hubs/${hub.hub_id}/export`, {
+          message: "chore: export from zidane", folder_path: folderPath,
+        });
+      const counts = Object.entries(body.counts ?? {})
+        .map(([action, n]) => `${n} ${action}`).join(", ");
+      setResult(`Export of ${hub.name}: ${counts || "nothing to do"}`);
+      setExporting(null);
+      reload();
+    } catch (exc) {
+      setActionError(exc);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function remove(hub: Hub) {
+    setActionError(null);
+    try {
+      await api.del(`/hubs/${hub.hub_id}`);
+      setResult(`Removed hub ${hub.name}. Its imported objects were kept.`);
+      reload();
+    } catch (exc) {
+      setActionError(exc);
     }
   }
 
@@ -50,6 +84,7 @@ export function Hubs() {
             Lower priority wins when a bare name resolves in more than one.
           </div>
         </div>
+        <button className="primary" onClick={() => setEditing("new")}>Add hub</button>
       </div>
 
       <ErrorBanner error={error} />
@@ -77,23 +112,36 @@ export function Hubs() {
                     {hub.read_only && <span className="chip">read-only</span>}
                   </td>
                   <td className="small mono muted">
-                    {hub.provider === "github"
-                      ? `${hub.repo}@${hub.branch}`
-                      : hub.folder_path || "—"}
+                    {hub.hub_id === "local"
+                      ? "built-in"
+                      : hub.provider === "folder"
+                        ? hub.folder_path
+                        : `${hub.repo}@${hub.branch}`}
                   </td>
                   <td className="small muted">{hub.priority}</td>
                   <td className="small muted"><Since at={hub.last_import_at} /></td>
                   <td className="small muted"><Since at={hub.last_export_at} /></td>
                   <td>
                     <div className="row">
+                      {hub.hub_id !== "local" && (
+                        <ConfirmButton
+                          label="Import"
+                          confirmLabel="Overwrite objects?"
+                          disabled={busy === hub.hub_id}
+                          onConfirm={() => importHub(hub)}
+                        />
+                      )}
                       <button className="sm" disabled={busy === hub.hub_id}
-                              onClick={() => sync(hub, "import")}>
-                        Import
-                      </button>
-                      <button className="sm" disabled={busy === hub.hub_id || hub.read_only}
-                              onClick={() => sync(hub, "export")}>
+                              onClick={() => setExporting(hub)}>
                         Export
                       </button>
+                      {hub.hub_id !== "local" && (
+                        <>
+                          <button className="sm" onClick={() => setEditing(hub)}>Edit</button>
+                          <ConfirmButton label="Remove" confirmLabel="Really remove?"
+                                         onConfirm={() => remove(hub)} />
+                        </>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -103,11 +151,167 @@ export function Hubs() {
         </div>
       )}
       <p className="small muted">
-        Import is transactional: one bad file aborts the whole thing rather than leaving
-        the hub half applied. Secret config-map values never leave the backend — git only
-        ever carries a placeholder.
+        Reimport replaces every object assigned to that hub, including unexported edits
+        and new objects. Secret config-map values remain in the backend.
       </p>
+      {editing && (
+        <HubEditor
+          hub={editing === "new" ? null : editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); reload(); }}
+        />
+      )}
+      {exporting && (
+        <ExportHubDialog
+          hub={exporting}
+          busy={busy === exporting.hub_id}
+          onClose={() => setExporting(null)}
+          onExport={(path) => exportHub(exporting, path)}
+        />
+      )}
     </>
+  );
+}
+
+function HubEditor({
+  hub, onClose, onSaved,
+}: {
+  hub: Hub | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const isUrl = Boolean(hub?.repo && (
+    hub.repo.includes("://") || (hub.repo.includes("@") && hub.repo.includes(":"))));
+  const [name, setName] = useState(hub?.name ?? "");
+  const [provider, setProvider] = useState<string>(
+    hub?.provider === "gitlab" || (hub?.provider === "github" && isUrl)
+      ? "git" : hub?.provider ?? "git");
+  const [repo, setRepo] = useState(hub?.repo ?? "");
+  const [folderPath, setFolderPath] = useState(hub?.folder_path ?? "");
+  const [branch, setBranch] = useState(hub?.branch ?? "main");
+  const [rootPath, setRootPath] = useState(hub?.root_path ?? "");
+  const [priority, setPriority] = useState(hub?.priority ?? 100);
+  const [readOnly, setReadOnly] = useState(hub?.read_only ?? false);
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    const body: Record<string, unknown> = {
+      name, provider, repo, folder_path: folderPath, branch,
+      root_path: rootPath, priority: Number(priority), read_only: readOnly,
+    };
+    if (token) body.token = token;
+    try {
+      if (hub) await api.patch(`/hubs/${hub.hub_id}`, body);
+      else await api.post("/hubs", body);
+      onSaved();
+    } catch (exc) {
+      setError(exc);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const valid = name.trim() && (provider === "folder" ? folderPath.trim() : repo.trim());
+
+  return (
+    <Modal title={hub ? `Edit ${hub.name}` : "Add hub"} onClose={onClose}>
+      <ErrorBanner error={error} />
+      <div className="split">
+        <div className="field">
+          <label>Name</label>
+          <input value={name} placeholder="team-hub"
+                 onChange={(event) => setName(event.target.value)} />
+        </div>
+        <div className="field">
+          <label>Source</label>
+          <select value={provider} onChange={(event) => setProvider(event.target.value)}>
+            <option value="git">Git URL (GitHub or GitLab)</option>
+            <option value="folder">Local folder</option>
+            <option value="github">GitHub API (owner/repo)</option>
+          </select>
+        </div>
+      </div>
+
+      {provider === "folder" ? (
+        <div className="field">
+          <label>Folder path</label>
+          <input className="mono" value={folderPath} placeholder="/srv/zidane/hubs/team"
+                 onChange={(event) => setFolderPath(event.target.value)} />
+        </div>
+      ) : (
+        <>
+          <div className="field">
+            <label>{provider === "github" ? "Repository" : "Repository URL"}</label>
+            <input className="mono" value={repo}
+                   placeholder={provider === "github"
+                     ? "owner/repository"
+                     : "ssh://git@example.com:2222/group/repository.git"}
+                   onChange={(event) => setRepo(event.target.value)} />
+          </div>
+          <div className="split">
+            <div className="field">
+              <label>Branch</label>
+              <input className="mono" value={branch}
+                     onChange={(event) => setBranch(event.target.value)} />
+            </div>
+            <div className="field">
+              <label>Root path</label>
+              <input className="mono" value={rootPath} placeholder="optional/subdirectory"
+                     onChange={(event) => setRootPath(event.target.value)} />
+            </div>
+          </div>
+          {provider === "github" && (
+            <div className="field">
+              <label>Access token {hub?.has_token && "(leave blank to keep current)"}</label>
+              <input type="password" value={token}
+                     onChange={(event) => setToken(event.target.value)} />
+            </div>
+          )}
+        </>
+      )}
+
+      <div className="field">
+        <label>Priority</label>
+        <input type="number" value={priority}
+               onChange={(event) => setPriority(Number(event.target.value))} />
+      </div>
+      <label className="row small" style={{ gap: 6, marginBottom: 12 }}>
+        <input type="checkbox" checked={readOnly}
+               onChange={(event) => setReadOnly(event.target.checked)} />
+        Read-only
+      </label>
+      <button className="primary" disabled={busy || !valid} onClick={save}>
+        {busy ? "Saving…" : "Save"}
+      </button>
+    </Modal>
+  );
+}
+
+function ExportHubDialog({
+  hub, busy, onClose, onExport,
+}: {
+  hub: Hub;
+  busy: boolean;
+  onClose: () => void;
+  onExport: (path: string) => void;
+}) {
+  const [path, setPath] = useState("");
+  return (
+    <Modal title={`Export ${hub.name}`} onClose={onClose}>
+      <div className="field">
+        <label>Destination folder</label>
+        <input className="mono" autoFocus value={path} placeholder="/tmp/zidane-hubs/team"
+               onChange={(event) => setPath(event.target.value)} />
+      </div>
+      <button className="primary" disabled={busy || !path.trim()}
+              onClick={() => onExport(path.trim())}>
+        {busy ? "Exporting…" : "Export"}
+      </button>
+    </Modal>
   );
 }
 
@@ -118,6 +322,7 @@ export function Scripts() {
     () => api.get<{ items: Script[] }>("/scripts"));
   const [editing, setEditing] = useState<Script | "new" | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const { data: hubData } = useHubs();
   const items = data?.items ?? [];
 
   async function remove(script: Script) {
@@ -169,7 +374,9 @@ export function Scripts() {
                   <td className="small muted">
                     {script.outputs.map((o) => o.key).join(", ") || "—"}
                   </td>
-                  <td className="small muted">{script.hub_id}</td>
+                  <td className="small muted">
+                    {hubName(hubData?.items ?? [], script.hub_id)}
+                  </td>
                   <td>
                     <div className="row">
                       <button className="sm" onClick={() => setEditing(script)}>Edit</button>
@@ -208,6 +415,7 @@ function ScriptEditor({
   const [labels, setLabels] = useState<Record<string, string>>(script?.required_labels ?? {});
   const [inputs, setInputs] = useState<IOParam[]>(script?.inputs ?? []);
   const [outputs, setOutputs] = useState<IOParam[]>(script?.outputs ?? []);
+  const [hubId, setHubId] = useState(script?.hub_id ?? "local");
   const [checked, setChecked] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -235,7 +443,7 @@ function ScriptEditor({
     };
     try {
       if (script) await api.put(`/scripts/${script.script_id}`, body);
-      else await api.post("/scripts", body);
+      else await api.post(withHub("/scripts", hubId), body);
       onSaved();
     } catch (exc) {
       setError(exc);
@@ -248,6 +456,8 @@ function ScriptEditor({
     <Modal title={script ? `Edit ${script.name}` : "New script"} onClose={onClose}>
       <ErrorBanner error={error} />
       {checked && <Banner kind={checked.startsWith("Syntax OK") ? "ok" : "warn"}>{checked}</Banner>}
+
+      {!script && <HubPicker value={hubId} onChange={setHubId} />}
 
       <div className="split">
         <div className="field">
@@ -329,6 +539,7 @@ export function Skills() {
   const [open, setOpen] = useState<Skill | null>(null);
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const { data: hubData } = useHubs();
   const items = data?.items ?? [];
 
   async function remove(skill: Skill) {
@@ -363,7 +574,10 @@ export function Skills() {
         <div className="card table-wrap">
           <table>
             <thead>
-              <tr><th>Name</th><th>Description</th><th>Mode</th><th>Requires</th><th /></tr>
+              <tr>
+                <th>Name</th><th>Description</th><th>Mode</th><th>Requires</th>
+                <th>Hub</th><th />
+              </tr>
             </thead>
             <tbody>
               {items.map((skill) => (
@@ -374,6 +588,9 @@ export function Skills() {
                   <td>
                     {Object.entries(skill.frontmatter?.required_labels ?? {}).map(
                       ([k, v]) => <span className="chip" key={k}>{k}={v}</span>)}
+                  </td>
+                  <td className="small muted">
+                    {hubName(hubData?.items ?? [], skill.hub_id)}
                   </td>
                   <td>
                     <div className="row">
@@ -416,6 +633,7 @@ function SkillEditor({
   const [error, setError] = useState<unknown>(null);
   const [valid, setValid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hubId, setHubId] = useState(skill?.hub_id ?? "local");
 
   const source = markdown ?? data?.markdown ?? (skill ? "" : SKILL_TEMPLATE);
 
@@ -435,7 +653,7 @@ function SkillEditor({
     setError(null);
     try {
       if (skill) await api.put(`/skills/${skill.skill_id}`, { markdown: source });
-      else await api.post("/skills", { markdown: source });
+      else await api.post(withHub("/skills", hubId), { markdown: source });
       onSaved();
     } catch (exc) {
       setError(exc);
@@ -449,6 +667,8 @@ function SkillEditor({
       <ErrorBanner error={loadError} />
       <ErrorBanner error={error} />
       {valid && <Banner kind={valid.startsWith("Valid") ? "ok" : "error"}>{valid}</Banner>}
+
+      {!skill && <HubPicker value={hubId} onChange={setHubId} />}
 
       <div className="field">
         <label>Markdown <span className="muted small">
@@ -565,6 +785,7 @@ export function ConfigMaps() {
     () => api.get<{ items: ConfigMap[] }>("/config-maps"));
   const [editing, setEditing] = useState<ConfigMap | "new" | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const { data: hubData } = useHubs();
   const items = data?.items ?? [];
 
   async function remove(configMap: ConfigMap) {
@@ -599,7 +820,12 @@ export function ConfigMaps() {
         items.map((configMap) => (
           <div className="card" key={configMap.config_map_id}>
             <div className="spread">
-              <h2>{configMap.name}</h2>
+              <div>
+                <h2>{configMap.name}</h2>
+                <div className="small muted">
+                  Hub: {hubName(hubData?.items ?? [], configMap.hub_id)}
+                </div>
+              </div>
               <div className="row">
                 <button className="sm" onClick={() => setEditing(configMap)}>Edit</button>
                 <ConfirmButton onConfirm={() => remove(configMap)} />
@@ -653,6 +879,7 @@ function ConfigMapEditor({
     })));
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [hubId, setHubId] = useState(configMap?.hub_id ?? "local");
 
   async function save() {
     setBusy(true);
@@ -660,7 +887,7 @@ function ConfigMapEditor({
     try {
       const body = { name, description, entries };
       if (configMap) await api.put(`/config-maps/${configMap.config_map_id}`, body);
-      else await api.post("/config-maps", body);
+      else await api.post(withHub("/config-maps", hubId), body);
       onSaved();
     } catch (exc) {
       setError(exc);
@@ -672,6 +899,7 @@ function ConfigMapEditor({
   return (
     <Modal title={configMap ? `Edit ${configMap.name}` : "New config-map"} onClose={onClose}>
       <ErrorBanner error={error} />
+      {!configMap && <HubPicker value={hubId} onChange={setHubId} />}
       <div className="field">
         <label>Name</label>
         <input className="mono" value={name} placeholder="build-env"
@@ -703,6 +931,7 @@ export function Schedules() {
     () => api.get<{ items: Schedule[] }>("/schedules"));
   const [editing, setEditing] = useState<Schedule | "new" | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const { data: hubData } = useHubs();
   const items = data?.items ?? [];
 
   async function remove(schedule: Schedule) {
@@ -733,7 +962,7 @@ export function Schedules() {
             <thead>
               <tr>
                 <th>Name</th><th>Workflow</th><th>Trigger</th>
-                <th>Next fire</th><th>Last</th><th />
+                <th>Next fire</th><th>Last</th><th>Hub</th><th />
               </tr>
             </thead>
             <tbody>
@@ -759,6 +988,9 @@ export function Schedules() {
                     {schedule.last_error && (
                       <div className="error-text small">{schedule.last_error}</div>
                     )}
+                  </td>
+                  <td className="small muted">
+                    {hubName(hubData?.items ?? [], schedule.hub_id)}
                   </td>
                   <td>
                     <div className="row">
@@ -811,6 +1043,7 @@ function ScheduleEditor({
   const [enabled, setEnabled] = useState(schedule?.enabled ?? true);
   const [misfire, setMisfire] = useState(schedule?.misfire_policy ?? "fire_once");
   const [inputs, setInputs] = useState<Record<string, string>>(schedule?.inputs ?? {});
+  const [hubId, setHubId] = useState(schedule?.hub_id ?? "local");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -831,7 +1064,7 @@ function ScheduleEditor({
     try {
       // Create is a POST; update is a PATCH that takes the same full body.
       if (schedule) await api.patch(`/schedules/${schedule.schedule_id}`, body);
-      else await api.post("/schedules", body);
+      else await api.post(withHub("/schedules", hubId), body);
       onSaved();
     } catch (exc) {
       setError(exc);
@@ -843,6 +1076,8 @@ function ScheduleEditor({
   return (
     <Modal title={schedule ? `Edit ${schedule.name}` : "New schedule"} onClose={onClose}>
       <ErrorBanner error={error} />
+
+      {!schedule && <HubPicker value={hubId} onChange={setHubId} />}
 
       <div className="field">
         <label>Name</label>

@@ -146,9 +146,10 @@ export interface Execution {
 export interface Hub {
   hub_id: string;
   name: string;
-  provider: string;
+  provider: "git" | "github" | "gitlab" | "folder";
   repo: string;
   branch: string;
+  root_path: string;
   folder_path: string;
   priority: number;
   read_only: boolean;
@@ -174,6 +175,7 @@ export interface ConfigMap {
 
 export interface Schedule {
   schedule_id: string;
+  hub_id: string;
   name: string;
   workflow_ref: string;
   enabled: boolean;
