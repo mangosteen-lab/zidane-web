@@ -5,6 +5,7 @@ import type { Validation, Workflow } from "../lib/types";
 import {
   Banner, Empty, ErrorBanner, Loading, Modal, useLoad,
 } from "../components/common";
+import { ConfirmButton } from "../components/forms";
 
 const TEMPLATE = `name: my-workflow
 inputs:
@@ -29,8 +30,19 @@ export default function Workflows() {
     () => api.get<{ items: Workflow[] }>("/workflows"));
   const [editing, setEditing] = useState<Workflow | "new" | null>(null);
   const [running, setRunning] = useState<Workflow | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
 
   const items = data?.items ?? [];
+
+  async function remove(workflow: Workflow) {
+    setActionError(null);
+    try {
+      await api.del(`/workflows/${workflow.workflow_id}`);
+      reload();
+    } catch (exc) {
+      setActionError(exc);
+    }
+  }
 
   return (
     <>
@@ -40,6 +52,7 @@ export default function Workflows() {
       </div>
 
       <ErrorBanner error={error} />
+      <ErrorBanner error={actionError} />
       {loading && !data ? (
         <Loading />
       ) : items.length === 0 ? (
@@ -79,6 +92,7 @@ export default function Workflows() {
                       <button className="sm" onClick={() => setEditing(workflow)}>
                         Edit
                       </button>
+                      <ConfirmButton onConfirm={() => remove(workflow)} />
                     </div>
                   </td>
                 </tr>

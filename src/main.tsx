@@ -1,11 +1,13 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate,
+  BrowserRouter, Link, NavLink, Navigate, Route, Routes, useNavigate,
 } from "react-router-dom";
 
 import "./styles.css";
-import { api, isAuthenticated, login, logout, onAuthChange } from "./lib/api";
+import {
+  api, isAuthenticated, login, logout, onAuthChange, signup, signupAvailable,
+} from "./lib/api";
 import type { User } from "./lib/types";
 import { Banner, ErrorBanner, Loading, Modal, useLoad } from "./components/common";
 import Agents from "./pages/Agents";
@@ -148,9 +150,12 @@ function Settings({ onClose }: { onClose: () => void }) {
         <div className="field">
           <label>Provider</label>
           <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-            {["anthropic", "openai", "azure-openai"].map((option) => (
-              <option key={option} value={option}>{option}</option>
-            ))}
+            {/* The server owns the list; a provider added there shows up here. */}
+            {(data?.providers ?? ["anthropic", "openai", "azure-openai", "deepseek"])
+              .filter((option: string) => option !== "stub")
+              .map((option: string) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
           </select>
         </div>
         <div className="field">
@@ -206,7 +211,13 @@ function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [canSignup, setCanSignup] = useState(false);
   const navigate = useNavigate();
+
+  // Servers with ZIDANE_ALLOW_SIGNUP=0 get no link to a form that would only 403.
+  useEffect(() => {
+    signupAvailable().then(setCanSignup);
+  }, []);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -229,18 +240,99 @@ function Login() {
         <p>Sign in to the orchestration console.</p>
         <ErrorBanner error={error} />
         <div className="field">
+          {/* `required` matters: without it an empty field is submitted as "", and the
+              backend's EmailStr rejects it with a 422 rather than a sign-in failure. */}
           <label>Email</label>
-          <input type="email" value={email} autoFocus
+          <input type="email" value={email} autoFocus required autoComplete="username"
                  onChange={(e) => setEmail(e.target.value)} />
         </div>
         <div className="field">
           <label>Password</label>
-          <input type="password" value={password}
+          <input type="password" value={password} required autoComplete="current-password"
                  onChange={(e) => setPassword(e.target.value)} />
         </div>
         <button className="primary" style={{ width: "100%" }} disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
+        {canSignup && (
+          <p className="small muted" style={{ margin: "14px 0 0", textAlign: "center" }}>
+            No account? <Link to="/signup">Create one</Link>
+          </p>
+        )}
+      </form>
+    </div>
+  );
+}
+
+function Signup() {
+  const [email, setEmail] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
+
+  const mismatch = confirm.length > 0 && password !== confirm;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (mismatch) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // The response carries tokens, so a new account lands straight in the console
+      // instead of bouncing back to a sign-in form.
+      await signup(email, password, displayName);
+      navigate("/agents");
+    } catch (exc) {
+      setError(exc);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="login-wrap">
+      <form className="login" onSubmit={submit}>
+        <h1>zidane</h1>
+        <p>
+          Create an account. It starts empty and private: your agents, workflows and logs
+          are yours alone.
+        </p>
+        <ErrorBanner error={error} />
+        <div className="field">
+          <label>Email</label>
+          <input type="email" value={email} autoFocus required autoComplete="username"
+                 onChange={(e) => setEmail(e.target.value)} />
+        </div>
+        <div className="field">
+          <label>Display name <span className="muted">(optional)</span></label>
+          <input value={displayName} autoComplete="name"
+                 onChange={(e) => setDisplayName(e.target.value)} />
+        </div>
+        <div className="field">
+          {/* minLength mirrors the backend's `Field(min_length=8)`, so the browser
+              catches it before the round trip. */}
+          <label>Password</label>
+          <input type="password" value={password} required minLength={8}
+                 autoComplete="new-password"
+                 onChange={(e) => setPassword(e.target.value)} />
+        </div>
+        <div className="field">
+          <label>Confirm password</label>
+          <input type="password" value={confirm} required autoComplete="new-password"
+                 onChange={(e) => setConfirm(e.target.value)} />
+          {mismatch && <div className="small" style={{ color: "var(--fail)" }}>
+            Passwords do not match.
+          </div>}
+        </div>
+        <button className="primary" style={{ width: "100%" }} disabled={busy || mismatch}>
+          {busy ? "Creating…" : "Create account"}
+        </button>
+        <p className="small muted" style={{ margin: "14px 0 0", textAlign: "center" }}>
+          Already have one? <Link to="/login">Sign in</Link>
+        </p>
       </form>
     </div>
   );
@@ -260,6 +352,7 @@ function App() {
   return (
     <Routes>
       <Route path="/login" element={authed ? <Navigate to="/agents" replace /> : <Login />} />
+      <Route path="/signup" element={authed ? <Navigate to="/agents" replace /> : <Signup />} />
       <Route path="*" element={authed ? <Shell /> : <Navigate to="/login" replace />} />
     </Routes>
   );

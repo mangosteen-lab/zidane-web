@@ -97,6 +97,15 @@ async function refreshOnce(): Promise<boolean> {
   return refreshing;
 }
 
+/** One entry of a FastAPI validation error: `{loc: ["body", "email"], msg: "..."}`. */
+function fieldError(item: any): string {
+  const loc = Array.isArray(item?.loc)
+    ? item.loc.filter((part: unknown) => !["body", "query", "path", "header"].includes(part as string))
+    : [];
+  const message = item?.msg ?? "invalid value";
+  return loc.length ? `${loc.join(".")}: ${message}` : String(message);
+}
+
 async function parseError(response: Response): Promise<ApiError> {
   let code = "http.error";
   let message = `${response.status} ${response.statusText}`;
@@ -104,7 +113,14 @@ async function parseError(response: Response): Promise<ApiError> {
   try {
     const body = await response.json();
     const error = body?.detail?.error ?? body?.error ?? body?.detail;
-    if (error && typeof error === "object") {
+    if (Array.isArray(error)) {
+      // FastAPI reports request-validation failures as a list under `detail`, which the
+      // object branch below would skip — leaving the banner showing a bare
+      // "422 Unprocessable Entity" that names neither the field nor the reason.
+      code = "request.invalid";
+      message = error.map(fieldError).join("; ") || message;
+      details = error;
+    } else if (error && typeof error === "object") {
       code = error.code ?? code;
       message = error.message ?? message;
       details = error;
@@ -166,6 +182,35 @@ export async function login(email: string, password: string) {
   const data = await response.json();
   setTokens(data);
   return data.user;
+}
+
+/**
+ * Create an account and sign it in.
+ *
+ * The backend gives each sign-up its own org, which is the isolation boundary for every
+ * resource — a new account starts empty and never sees another account's fleet.
+ */
+export async function signup(email: string, password: string, displayName = "") {
+  const response = await fetch(`${BASE}/auth/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, display_name: displayName }),
+  });
+  if (!response.ok) throw await parseError(response);
+  const data = await response.json();
+  setTokens(data);
+  return data.user;
+}
+
+/** Whether the server offers public sign-up; the login page hides the link if not. */
+export async function signupAvailable(): Promise<boolean> {
+  try {
+    const response = await fetch(`${BASE}/auth/signup-available`);
+    if (!response.ok) return false;
+    return Boolean((await response.json()).enabled);
+  } catch {
+    return false;
+  }
 }
 
 export async function logout() {
