@@ -12,7 +12,7 @@ import react from "@vitejs/plugin-react";
  *   ZIDANE_WEB_PORT           listen port                       (default 17000)
  *   ZIDANE_WEB_ALLOWED_HOSTS  comma-separated Host allowlist,
  *                             or "*" for any                    (default *)
- *   ZIDANE_BACKEND_URL        proxy target for /api and /metrics
+ *   ZIDANE_BACKEND_URL        proxy target for /api and /ws/agent
  *                                                               (default http://127.0.0.1:17001)
  *   ZIDANE_WEB_HMR_HOST       host the browser opens the HMR socket to
  *   ZIDANE_WEB_HMR_PORT       public port for that socket
@@ -52,16 +52,16 @@ export default defineConfig(({ mode }) => {
         }
       : undefined;
 
-  // Both servers proxy to the backend so the browser sees one origin: SSE works without
-  // CORS preflight games, and a remote browser never needs a route to the backend port.
+  // Both servers proxy to the backend so a remote browser or agent needs only one public
+  // Zidane endpoint.
   const proxy = {
     "/api": { target: backend, changeOrigin: true, ws: true },
-    "/metrics": { target: backend, changeOrigin: true },
+    "/ws/agent": { target: backend, changeOrigin: true, ws: true },
   };
 
   return {
     plugins: [react()],
-    // info | warn | error | silent. `make dev` tees this to logs/web.log.
+    // info | warn | error | silent.
     logLevel: (env.ZIDANE_WEB_LOG_LEVEL || "info") as "info" | "warn" | "error" | "silent",
     server: { host, port, strictPort: true, allowedHosts, proxy, ...(hmr ? { hmr } : {}) },
     // `vite preview` serves the production build; it needs the same proxy, or the built
