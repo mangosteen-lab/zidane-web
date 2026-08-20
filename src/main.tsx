@@ -2,7 +2,8 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { AgentConfigs, AgentSecrets, AgentSkills } from "./components/agentStorage";
-import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
+import { api, download, downloadPost, isAuthenticated, login, logout, signup } from "./lib/api";
+import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import { defaultModelSelection, modelCatalogFromCapabilities } from "./lib/modelCatalog";
 import { DEFAULT_SCOPE, Scope, describeScope, toggleAgent, visibleToAgent } from "./lib/scope";
 import { Markdown } from "./lib/markdown";
@@ -17,6 +18,11 @@ type Agent = {
 type Secret = Scope & { secret_id: string; name: string; keys: string[]; entry_count: number; updated_at: number };
 type ConfigMap = Scope & { config_map_id: string; name: string; values: Record<string, string>; updated_at: number };
 type ConfigEntry = { key: string; value: string };
+// `stored` is the key this row was loaded under. A blank row still sitting on that key
+// is sent as null, which keeps the value the browser is never allowed to read back;
+// renaming the key makes it a new entry that needs a value of its own.
+type SecretEntry = { key: string; value: string; stored?: string };
+const keptEntry = (entry: SecretEntry) => !entry.value && entry.stored === entry.key;
 type Profile = {
   profile_id: string; name: string; provider: string; model: string;
   credential_configured: boolean; credential_key?: string | null; base_url?: string; api?: string;
@@ -83,7 +89,7 @@ function Login({ ready }: { ready: () => void }) {
   </form></main>;
 }
 
-function AgentChat({ agent }: { agent: Agent }) {
+function AgentChat({ agent, heading }: { agent: Agent; heading?: string }) {
   const [text, setText] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -128,7 +134,7 @@ function AgentChat({ agent }: { agent: Agent }) {
     } catch (exception) { setError(exception); }
   }
   return <div className="stack"><ErrorBanner value={error} />
-    <div className="section-head"><div><h2>Chat</h2><p className="muted small">One continuing Pi session per agent. Its durable memory outlives a reset; the exchange below does not.</p></div><button className="sm" onClick={() => void reset()} disabled={!loaded}>New conversation</button></div>
+    <div className="section-head"><div><h2>{heading ?? "Chat"}</h2><p className="muted small">One continuing Pi session per agent. Its durable memory outlives a reset; the exchange below does not.</p></div><button className="sm" onClick={() => void reset()} disabled={!loaded}>New conversation</button></div>
     <div className="conversation" ref={log} onScroll={trackScroll}>
       {turns.map((turn) => <div className="turn" key={turn.delivery_id}>
         <div className="msg user">{turn.prompt || <span className="muted">(prompt no longer retained)</span>}</div>
@@ -138,7 +144,7 @@ function AgentChat({ agent }: { agent: Agent }) {
       </div>)}
       {loaded && !turns.length && <div className="empty compact">No conversation yet. Send a prompt to start a Pi session.</div>}
     </div>
-    <div className="chat-input"><textarea value={text} onChange={(event) => setText(event.target.value)} placeholder={`Ask ${agent.name} to do something…`} /><button className="primary" disabled={!agent.online || !text.trim()} onClick={send}>Send</button></div>
+    <div className="chat-input"><textarea value={text} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); } }} placeholder={`Ask ${agent.name} to do something… Enter sends, Shift+Enter adds a line.`} /><button className="primary" disabled={!agent.online || !text.trim()} onClick={send}>Send</button></div>
   </div>;
 }
 
@@ -197,13 +203,13 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
 
 function AgentPage({ agentId, section, navigate }: { agentId: string; section: string; navigate: (route: string) => void }) {
   const [agent, setAgent] = useState<Agent | null>(null); const [error, setError] = useState<unknown>(null);
-  const sections = [["overview", "Basic info"], ["monitor", "Monitor"], ["chat", "Chat"], ["skills", "Skills"], ["config", "Config"], ["secrets", "Secrets"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Transfer"]];
+  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["chat", "Chat"], ["skills", "Skills"], ["config", "Config"], ["secrets", "Secrets"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Migration"]];
   const active = sections.some(([key]) => key === section) ? section : "overview";
   useEffect(() => { const load = () => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError); load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, [agentId]);
-  if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agent fleet</button><ErrorBanner value={error} /></section>;
+  if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agents</button><ErrorBanner value={error} /></section>;
   if (!agent) return <section><div className="empty">Loading agent…</div></section>;
   const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "chat" ? <AgentChat agent={agent} /> : active === "skills" ? <AgentSkills agent={agent} /> : active === "config" ? <AgentConfigs agent={agent} /> : active === "secrets" ? <AgentSecrets agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : active === "knowledge" ? <AgentKnowledge agent={agent} /> : <AgentTransfer agent={agent} />;
-  return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agent fleet</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
+  return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agents</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
 }
 
 function Fleet({ manage }: { manage: (agentId: string) => void }) {
@@ -211,24 +217,154 @@ function Fleet({ manage }: { manage: (agentId: string) => void }) {
   const [error, setError] = useState<unknown>(null);
   const load = () => api.get<{items: Agent[]}>("/agents").then((result) => setAgents(result.items)).catch(setError);
   useEffect(() => { load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, []);
-  return <section><div className="page-head"><div><h1>Agent fleet</h1><div className="sub">Capacity, health, Pi chat, logs, and agent-owned state.</div></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
+  return <section><div className="page-head"><div><h1>Agents</h1><div className="sub">Capacity, health, Pi chat, logs, and agent-owned state.</div></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
     <div className="card table-wrap"><table><thead><tr><th>Status</th><th>Agent</th><th>Capacity</th><th>Memory</th><th>Last seen</th><th /></tr></thead><tbody>{agents.map((agent) => { const used = Number(agent.telemetry?.capacity_used ?? 0); return <tr key={agent.agent_id}><td><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span></td><td><b>{agent.name}</b><div className="muted small">{agent.description || "No description"} · {agent.agent_version}</div></td><td><div>{used} / {agent.capacity}</div><div className="meter"><div style={{ width: `${Math.min(100, used / Math.max(1, agent.capacity) * 100)}%` }} /></div></td><td>{formatBytes(agent.telemetry?.rss_bytes)}</td><td>{formatTime(agent.last_seen)}</td><td><button className="sm" onClick={() => manage(agent.agent_id)}>Manage</button></td></tr>; })}</tbody></table>{!agents.length && <div className="empty">No agents registered yet.</div>}</div>
   </section>;
 }
 
-function GroupChat() {
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [room, setRoom] = useState<Room | null>(null);
+type ChatTarget = { kind: "room"; id: string } | { kind: "agent"; id: string };
+
+// A search box only earns its space once the two lists stop fitting at a glance.
+const SEARCHABLE_AT = 8;
+
+function RoomChat({ room, agents }: { room: Room; agents: Agent[] }) {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
   const [text, setText] = useState("");
+  const [mention, setMention] = useState<MentionToken | null>(null);
+  const [highlight, setHighlight] = useState(0);
   const [error, setError] = useState<unknown>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const restoreCaret = useRef<number | null>(null);
+  const log = useRef<HTMLDivElement | null>(null);
   const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
-  useEffect(() => { Promise.all([api.get<{items: Room[]}>("/rooms"), api.get<{items: Agent[]}>("/agents")]).then(([roomResult, agentResult]) => { setRooms(roomResult.items); setAgents(agentResult.items); setRoom((current) => current ?? roomResult.items.find((item) => item.is_default) ?? null); }).catch(setError); }, []);
-  useEffect(() => { if (!room) return; const load = () => api.get<{items: Message[]}>(`/rooms/${room.room_id}/messages`).then((result) => setMessages(result.items)).catch(setError); load(); const timer = setInterval(load, 900); return () => clearInterval(timer); }, [room?.room_id]);
-  async function send() { if (!room || !text.trim()) return; try { await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); } catch (exception) { setError(exception); } }
-  return <section><div className="page-head"><div><h1>Group collaboration</h1><div className="sub">Use @all or @agent-name. Agents can mention one another; guarded relay chains prevent loops.</div></div><button onClick={() => api.post<Room>("/rooms", { name: prompt("Room name") || "Room" }).then(() => location.reload()).catch(setError)}>New room</button></div><ErrorBanner value={error} />
-    <div className="chat-layout"><aside className="card room-list">{rooms.map((item) => <button key={item.room_id} className={room?.room_id === item.room_id ? "active" : ""} onClick={() => setRoom(item)}>{item.name}</button>)}</aside><div className="card group-chat"><div className="chat-log">{messages.map((message) => <div className={`msg ${message.author_type === "user" ? "user" : "assistant"}`} key={message.message_id}><small>{message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id}</small><div>{message.text}</div></div>)}</div><div><div className="mention-row"><button className="chip" onClick={() => setText(`${text}@all `)}>@all</button>{agents.map((agent) => <button className="chip" key={agent.agent_id} onClick={() => setText(`${text}@${agent.name} `)}>@{agent.name}</button>)}</div><div className="chat-input"><textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="@all investigate this together…" /><button className="primary" onClick={send}>Send</button></div></div></div></div>
+  const matches = useMemo(() => mentionMatches(mention, agents.map((agent) => agent.name)), [mention, agents]);
+
+  useEffect(() => { setText(""); setMention(null); setMessages([]); }, [room.room_id]);
+  useEffect(() => {
+    const load = () => api.get<{items: Message[]}>(`/rooms/${room.room_id}/messages`).then((result) => setMessages(result.items)).catch(setError);
+    load();
+    const timer = setInterval(load, 900);
+    return () => clearInterval(timer);
+  }, [room.room_id]);
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [messages]);
+  // A completion rewrites the text around the caret, so put the caret back after it.
+  useEffect(() => {
+    if (restoreCaret.current === null || !input.current) return;
+    input.current.focus();
+    input.current.setSelectionRange(restoreCaret.current, restoreCaret.current);
+    restoreCaret.current = null;
+  }, [text]);
+
+  function retarget(value: string, caret: number) {
+    setText(value);
+    setMention(mentionToken(value, caret));
+    setHighlight(0);
+  }
+
+  function complete(name: string) {
+    if (!mention || !input.current) return;
+    const applied = applyMention(text, mention, input.current.selectionStart, name);
+    restoreCaret.current = applied.caret;
+    setText(applied.text);
+    setMention(null);
+  }
+
+  async function send() {
+    if (!text.trim()) return;
+    try { await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); setMention(null); }
+    catch (exception) { setError(exception); }
+  }
+
+  function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (mention && matches.length) {
+      if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((current) => (current + 1) % matches.length); return; }
+      if (event.key === "ArrowUp") { event.preventDefault(); setHighlight((current) => (current - 1 + matches.length) % matches.length); return; }
+      if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); complete(matches[highlight] ?? matches[0]); return; }
+      if (event.key === "Escape") { event.preventDefault(); setMention(null); return; }
+    }
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); }
+  }
+
+  return <div className="card group-chat">
+    <div className="chat-log" ref={log}>
+      {messages.map((message) => <div className={`msg ${message.author_type === "user" ? "user" : "assistant"}`} key={message.message_id}><small>{message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id}</small><div>{message.text}</div></div>)}
+      {!messages.length && <div className="empty compact">Nothing said in #{room.name} yet.</div>}
+    </div>
+    <div>
+      <ErrorBanner value={error} />
+      <div className="chat-input">
+        <div className="mention-field">
+          {mention && matches.length > 0 && <ul className="mention-menu">{matches.map((name, index) => <li key={name}>
+            {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
+            <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name); }}>@{name}{name === "all" && <span className="muted small"> every agent in the room</span>}</button>
+          </li>)}</ul>}
+          <textarea ref={input} value={text} placeholder={`Message #${room.name} — type @ to mention. Enter sends, Shift+Enter adds a line.`}
+            onChange={(event) => retarget(event.target.value, event.target.selectionStart)}
+            onClick={(event) => retarget(text, event.currentTarget.selectionStart)}
+            onKeyDown={keyDown} onBlur={() => setMention(null)} />
+        </div>
+        <button className="primary" onClick={() => void send()} disabled={!text.trim()}>Send</button>
+      </div>
+    </div>
+  </div>;
+}
+
+function Chat() {
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [target, setTarget] = useState<ChatTarget | null>(null);
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => Promise.all([api.get<{items: Room[]}>("/rooms"), api.get<{items: Agent[]}>("/agents")])
+      .then(([roomResult, agentResult]) => {
+        if (!live) return;
+        setRooms(roomResult.items); setAgents(agentResult.items);
+        setTarget((current) => {
+          if (current) return current;
+          const fallback = roomResult.items.find((item) => item.is_default) ?? roomResult.items[0];
+          return fallback ? { kind: "room", id: fallback.room_id } : null;
+        });
+      })
+      .catch((exception) => { if (live) setError(exception); });
+    load();
+    // Slow poll: this only keeps the roster and its presence dots honest.
+    const timer = setInterval(load, 5_000);
+    return () => { live = false; clearInterval(timer); };
+  }, []);
+
+  async function createRoom() {
+    const name = prompt("Room name");
+    if (!name) return;
+    try {
+      const created = await api.post<Room>("/rooms", { name });
+      setRooms((current) => [...current, created]);
+      setTarget({ kind: "room", id: created.room_id });
+    } catch (exception) { setError(exception); }
+  }
+
+  const filter = query.trim().toLowerCase();
+  const shownRooms = rooms.filter((item) => !filter || item.name.toLowerCase().includes(filter));
+  const shownAgents = agents.filter((item) => !filter || item.name.toLowerCase().includes(filter));
+  const activeRoom = target?.kind === "room" ? rooms.find((item) => item.room_id === target.id) ?? null : null;
+  const activeAgent = target?.kind === "agent" ? agents.find((item) => item.agent_id === target.id) ?? null : null;
+
+  return <section><div className="page-head"><div><h1>Chat</h1><div className="sub">Rooms relay between agents with @all or @agent-name; picking an agent opens a direct conversation with just that one.</div></div><button onClick={() => void createRoom()}>New room</button></div><ErrorBanner value={error} />
+    <div className="chat-layout">
+      <aside className="card chat-sidebar">
+        {rooms.length + agents.length > SEARCHABLE_AT && <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search rooms and agents" />}
+        <h4>Rooms</h4>
+        {shownRooms.map((item) => <button key={item.room_id} className={`chat-entry ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => setTarget({ kind: "room", id: item.room_id })}><span className="hash">#</span>{item.name}</button>)}
+        {!shownRooms.length && <div className="muted small">{filter ? "No matching room." : "No rooms yet."}</div>}
+        <h4>Agents</h4>
+        {shownAgents.map((item) => <button key={item.agent_id} className={`chat-entry ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => setTarget({ kind: "agent", id: item.agent_id })}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"}`} />{item.name}</button>)}
+        {!shownAgents.length && <div className="muted small">{filter ? "No matching agent." : "No agents registered."}</div>}
+      </aside>
+      {activeRoom ? <RoomChat key={activeRoom.room_id} room={activeRoom} agents={agents} />
+        : activeAgent ? <div className="card" key={activeAgent.agent_id}><AgentChat agent={activeAgent} heading={activeAgent.name} /></div>
+        : <div className="card empty">Pick a room or an agent on the left to start talking.</div>}
+    </div>
   </section>;
 }
 
@@ -322,7 +458,7 @@ function AgentTransfer({ agent }: { agent: Agent }) {
       await api.post(`/agents/${agent.agent_id}/imports`, { archive_base64: btoa(binary), mode: importMode });
     } catch (exception) { setError(exception); }
   }
-  return <div className="stack"><ErrorBanner value={error} /><div className="subcard"><h2>Export / import {agent.name}</h2><div className="row"><button onClick={() => api.post<{export_id: string}>(`/agents/${agent.agent_id}/export`).then((result) => setExportId(result.export_id)).catch(setError)}>Create export</button>{exportId && <button onClick={() => download(`/agents/${agent.agent_id}/exports/${exportId}`, `${agent.name}.tar.gz`).catch(setError)}>Download when ready</button>}<select value={importMode} onChange={(event) => setImportMode(event.target.value)}><option>validate</option><option>merge</option><option>replace</option></select><label className="btn">Choose archive<input className="hidden" type="file" accept=".gz,.tgz" onChange={(event) => void importArchive(event.target.files?.[0])} /></label></div><p className="muted small">This archive belongs to this agent and contains identity metadata, soul, skills, memory, knowledge, and non-secret configuration. Replace mode overwrites portable state.</p></div></div>;
+  return <div className="stack"><ErrorBanner value={error} /><div className="subcard"><h2>Migrate {agent.name}</h2><div className="row"><button onClick={() => api.post<{export_id: string}>(`/agents/${agent.agent_id}/export`).then((result) => setExportId(result.export_id)).catch(setError)}>Create export</button>{exportId && <button onClick={() => download(`/agents/${agent.agent_id}/exports/${exportId}`, `${agent.name}.tar.gz`).catch(setError)}>Download when ready</button>}<select value={importMode} onChange={(event) => setImportMode(event.target.value)}><option>validate</option><option>merge</option><option>replace</option></select><label className="btn">Choose archive<input className="hidden" type="file" accept=".gz,.tgz" onChange={(event) => void importArchive(event.target.files?.[0])} /></label></div><p className="muted small">This archive belongs to this agent and contains identity metadata, soul, skills, memory, knowledge, and non-secret configuration. Replace mode overwrites portable state.</p></div></div>;
 }
 
 function KeyPills({ values }: { values: Record<string, string> }) {
@@ -372,29 +508,29 @@ function ConfigMapEditor({ initial, agents, done, cancel }: { initial?: ConfigMa
 
 function SecretEditor({ initial, agents, done, cancel }: { initial?: Secret; agents: Agent[]; done: () => void; cancel: () => void }) {
   const [name, setName] = useState(initial?.name ?? "");
-  // Existing keys are listed so the shape is obvious, but a stored value can never be
-  // read back, so every row has to be re-entered on an edit.
-  const [entries, setEntries] = useState<ConfigEntry[]>(initial ? initial.keys.map((key) => ({ key, value: "" })) : [{ key: "", value: "" }]);
+  // A stored value can never be read back, so an existing row starts blank and is sent
+  // as null unless it is typed into. Null tells the server to keep what it already has.
+  const [entries, setEntries] = useState<SecretEntry[]>(initial ? initial.keys.map((key) => ({ key, value: "", stored: key })) : [{ key: "", value: "" }]);
   const [scope, setScope] = useState<Scope>(initial ? { visibility: initial.visibility, agent_ids: initial.agent_ids } : DEFAULT_SCOPE);
   const [revealed, setRevealed] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
-  function update(index: number, patch: Partial<ConfigEntry>) { setEntries((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry)); }
+  function update(index: number, patch: Partial<SecretEntry>) { setEntries((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry)); }
   async function save() {
     setError(null);
-    const clean = entries.map((entry) => ({ key: entry.key.trim(), value: entry.value }));
+    const clean = entries.map((entry) => ({ ...entry, key: entry.key.trim() }));
     if (!name.trim()) { setError(new Error("Name is required.")); return; }
     if (!clean.length) { setError(new Error("A secret needs at least one key.")); return; }
     if (clean.some((entry) => !entry.key)) { setError(new Error("Every entry needs a key.")); return; }
-    if (clean.some((entry) => !entry.value)) { setError(new Error("Every entry needs a value. Stored values cannot be read back, so a save replaces all of them.")); return; }
+    if (clean.some((entry) => !entry.value && !keptEntry(entry))) { setError(new Error("Every new entry needs a value.")); return; }
     if (new Set(clean.map((entry) => entry.key)).size !== clean.length) { setError(new Error("Entry keys must be unique.")); return; }
     try {
-      const body = { name: name.trim(), values: Object.fromEntries(clean.map((entry) => [entry.key, entry.value])), ...scope };
+      const body = { name: name.trim(), values: Object.fromEntries(clean.map((entry) => [entry.key, keptEntry(entry) ? null : entry.value])), ...scope };
       if (initial) await api.put(`/secrets/${initial.secret_id}`, body); else await api.post("/secrets", body);
       setEntries([]); done();
     } catch (exception) { setError(exception); }
   }
-  return <section><div className="page-head"><div><button className="sm" onClick={cancel}>← Configuration</button><h1>{initial ? `Replace ${initial.name}` : "New secret"}</h1><div className="sub">A secret is a named key/value map, like a config map, except every value is encrypted at rest and never returned to the browser.</div></div><div className="row"><button className="primary" onClick={save}>{initial ? "Replace secret" : "Create secret"}</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
-    <div className="card editor-card secret-editor"><div className="field"><label>Secret name</label><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="openai" /></div><VisibilityPicker agents={agents} scope={scope} setScope={setScope} /><div className="section-head"><div><h2>Entries</h2><p className="muted small">One credential per row, for example <code>api_key</code> and <code>org_id</code>.</p></div><button className="sm" onClick={() => setEntries((current) => [...current, { key: "", value: "" }])}>+ Add entry</button></div><div className="table-wrap"><table className="entry-table"><thead><tr><th>Key</th><th>Value</th><th /></tr></thead><tbody>{entries.map((entry, index) => <tr key={index}><td><input value={entry.key} onChange={(event) => update(index, { key: event.target.value })} placeholder="api_key" /></td><td><div className="value-row"><input type={revealed === index ? "text" : "password"} value={entry.value} onChange={(event) => update(index, { value: event.target.value })} placeholder={initial ? "Enter a new value" : "Enter secret value"} autoComplete="new-password" /><button className="sm" onClick={() => setRevealed(revealed === index ? null : index)}>{revealed === index ? "Hide" : "Show"}</button><label className="btn sm">Upload<input className="hidden" type="file" onChange={async (event) => { const file = event.target.files?.[0]; if (file) update(index, { value: await file.text() }); event.target.value = ""; }} /></label></div></td><td><button className="sm danger" aria-label="Remove entry" onClick={() => setEntries((current) => current.filter((_, position) => position !== index))}>Remove</button></td></tr>)}</tbody></table></div>{initial && <div className="banner warn">Current values cannot be viewed. Saving replaces every key in this secret, so re-enter each one you want to keep.</div>}</div>
+  return <section><div className="page-head"><div><button className="sm" onClick={cancel}>← Configuration</button><h1>{initial ? `Edit ${initial.name}` : "New secret"}</h1><div className="sub">A secret is a named key/value map, like a config map, except every value is encrypted at rest and never returned to the browser.</div></div><div className="row"><button className="primary" onClick={save}>{initial ? "Save changes" : "Create secret"}</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
+    <div className="card editor-card secret-editor"><div className="field"><label>Secret name</label><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="openai" /></div><VisibilityPicker agents={agents} scope={scope} setScope={setScope} /><div className="section-head"><div><h2>Entries</h2><p className="muted small">One credential per row, for example <code>api_key</code> and <code>org_id</code>.</p></div><button className="sm" onClick={() => setEntries((current) => [...current, { key: "", value: "" }])}>+ Add entry</button></div><div className="table-wrap"><table className="entry-table"><thead><tr><th>Key</th><th>Value</th><th /></tr></thead><tbody>{entries.map((entry, index) => <tr key={index}><td><input value={entry.key} onChange={(event) => update(index, { key: event.target.value })} placeholder="api_key" /></td><td><div className="value-row"><input type={revealed === index ? "text" : "password"} value={entry.value} onChange={(event) => update(index, { value: event.target.value })} placeholder={keptEntry(entry) ? "Unchanged" : "Enter secret value"} autoComplete="new-password" /><button className="sm" onClick={() => setRevealed(revealed === index ? null : index)}>{revealed === index ? "Hide" : "Show"}</button><label className="btn sm">Upload<input className="hidden" type="file" onChange={async (event) => { const file = event.target.files?.[0]; if (file) update(index, { value: await file.text() }); event.target.value = ""; }} /></label></div></td><td><button className="sm danger" aria-label="Remove entry" onClick={() => setEntries((current) => current.filter((_, position) => position !== index))}>Remove</button></td></tr>)}</tbody></table></div>{initial && <div className="banner">Current values cannot be viewed. Leave a row blank to keep its stored value, type into it to replace that value, or remove the row to delete the key.</div>}</div>
   </section>;
 }
 
@@ -431,6 +567,80 @@ function AccountSkills() {
   </section>;
 }
 
+type ImportKind = "skills" | "config_maps" | "secrets";
+type ImportItem = { kind: ImportKind; name: string; status: "new" | "conflict"; detail: string; resolution: "skip" | "overwrite"; unknown_agents: string[]; outcome?: "created" | "updated" | "skipped" };
+type ImportPlan = { mode: "inspect" | "apply"; exported_at: number; secrets_encrypted: boolean; counts: Record<ImportKind, Record<string, number>>; items: ImportItem[] };
+
+const KIND_LABEL: Record<ImportKind, string> = { skills: "Skill", config_maps: "Config map", secrets: "Secret" };
+const ALL_KINDS: ImportKind[] = ["skills", "config_maps", "secrets"];
+
+async function archiveBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer()); let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 32_768) binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+  return btoa(binary);
+}
+
+function AccountTransfer() {
+  const [kinds, setKinds] = useState<Record<ImportKind, boolean>>({ skills: true, config_maps: true, secrets: true });
+  const [exportPassphrase, setExportPassphrase] = useState("");
+  const [archive, setArchive] = useState<{ name: string; base64: string } | null>(null);
+  const [importPassphrase, setImportPassphrase] = useState("");
+  const [plan, setPlan] = useState<ImportPlan | null>(null);
+  const [choices, setChoices] = useState<Record<string, "skip" | "overwrite">>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const chosen = ALL_KINDS.filter((kind) => kinds[kind]);
+  const conflicts = plan?.items.filter((item) => item.status === "conflict") ?? [];
+
+  async function runExport() {
+    setBusy(true); setError(null);
+    try { await downloadPost("/account-export", { passphrase: exportPassphrase, kinds: chosen }, `zidane-account-${new Date().toISOString().slice(0, 10)}.tar.gz`); }
+    catch (exception) { setError(exception); } finally { setBusy(false); }
+  }
+
+  async function chooseArchive(file?: File) {
+    if (!file) return;
+    setPlan(null); setChoices({}); setError(null);
+    try { setArchive({ name: file.name, base64: await archiveBase64(file) }); }
+    catch (exception) { setError(exception); }
+  }
+
+  async function submit(mode: "inspect" | "apply") {
+    if (!archive) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await api.post<ImportPlan>("/account-imports", { archive_base64: archive.base64, passphrase: importPassphrase, mode, resolutions: mode === "apply" ? choices : {} });
+      setPlan(result);
+      // Conflicts default to skip, so an unanswered plan can never overwrite anything.
+      if (mode === "inspect") setChoices(Object.fromEntries(result.items.filter((item) => item.status === "conflict").map((item) => [`${item.kind}:${item.name}`, "skip" as const])));
+    } catch (exception) { setError(exception); } finally { setBusy(false); }
+  }
+
+  return <section><div className="page-head"><div><h1>Migration</h1><div className="sub">Move this account&rsquo;s skills, config maps, and secrets to another Zidane deployment as a single archive.</div></div></div><ErrorBanner value={error} />
+    <div className="card"><div className="section-head"><div><h2>Export</h2><p className="muted small">Everything selected here is written to one archive you download.</p></div></div>
+      <div className="row">{ALL_KINDS.map((kind) => <label key={kind} className="check"><input type="checkbox" checked={kinds[kind]} onChange={(event) => setKinds({ ...kinds, [kind]: event.target.checked })} /> {KIND_LABEL[kind]}s</label>)}</div>
+      <div className="field"><label>Passphrase for secret values</label><input type="password" value={exportPassphrase} onChange={(event) => setExportPassphrase(event.target.value)} placeholder="Required when exporting secrets" autoComplete="new-password" /></div>
+      <p className="muted small">Secret values are re-encrypted under this passphrase before they enter the archive. Zidane never stores it &mdash; lose it and the secrets in this archive cannot be recovered.</p>
+      <button className="primary" onClick={() => void runExport()} disabled={busy || !chosen.length || (kinds.secrets && !exportPassphrase)}>Download archive</button>
+    </div>
+    <div className="card"><div className="section-head"><div><h2>Import</h2><p className="muted small">An import only adds and overwrites. Anything in this account that the archive does not mention is left untouched.</p></div></div>
+      <div className="row"><label className="btn">Choose archive<input className="hidden" type="file" accept=".gz,.tgz" onChange={(event) => { void chooseArchive(event.target.files?.[0]); event.target.value = ""; }} /></label>{archive && <span className="muted small">{archive.name}</span>}</div>
+      <div className="field"><label>Passphrase used at export</label><input type="password" value={importPassphrase} onChange={(event) => setImportPassphrase(event.target.value)} placeholder="Only needed if the archive holds secrets" autoComplete="new-password" /></div>
+      <button onClick={() => void submit("inspect")} disabled={busy || !archive}>Inspect archive</button>
+      {plan && <>
+        <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Name</th><th>Contents</th><th>{plan.mode === "apply" ? "Result" : "Status"}</th></tr></thead><tbody>{plan.items.map((item) => <tr key={`${item.kind}:${item.name}`}>
+          <td>{KIND_LABEL[item.kind]}</td>
+          <td><b>{item.name}</b>{item.unknown_agents.length > 0 && <div className="muted small">Visible to {item.unknown_agents.join(", ")} here &mdash; no such agent, so it imports as hidden.</div>}</td>
+          <td className="muted">{item.detail}</td>
+          <td>{item.outcome ? <span className={`badge ${item.outcome === "skipped" ? "" : "COMPLETED"}`}>{item.outcome}</span> : item.status === "new" ? <span className="badge COMPLETED">new</span> : <select value={choices[`${item.kind}:${item.name}`] ?? "skip"} onChange={(event) => setChoices({ ...choices, [`${item.kind}:${item.name}`]: event.target.value as "skip" | "overwrite" })}><option value="skip">Keep mine</option><option value="overwrite">Use archive</option></select>}</td>
+        </tr>)}{!plan.items.length && <tr><td colSpan={4} className="muted">This archive is empty.</td></tr>}</tbody></table></div>
+        <div className="row">{ALL_KINDS.map((kind) => <span className="muted small" key={kind}>{KIND_LABEL[kind]}s: {Object.entries(plan.counts[kind] ?? {}).map(([label, count]) => `${count} ${label}`).join(", ")}</span>)}</div>
+        {plan.mode === "inspect" && <button className="primary" onClick={() => void submit("apply")} disabled={busy || !plan.items.length}>{conflicts.length ? `Import (${conflicts.length} conflict${conflicts.length === 1 ? "" : "s"} resolved above)` : "Import"}</button>}
+      </>}
+    </div>
+  </section>;
+}
+
 function Configuration() {
   const [maps, setMaps] = useState<ConfigMap[]>([]); const [secrets, setSecrets] = useState<Secret[]>([]); const [agents, setAgents] = useState<Agent[]>([]);
   const [editingMap, setEditingMap] = useState<ConfigMap | "new" | null>(null); const [editingSecret, setEditingSecret] = useState<Secret | "new" | null>(null); const [error, setError] = useState<unknown>(null);
@@ -443,7 +653,7 @@ function Configuration() {
   if (editingSecret) return <SecretEditor initial={editingSecret === "new" ? undefined : editingSecret} agents={agents} done={saved} cancel={() => setEditingSecret(null)} />;
   return <section><div className="page-head"><div><h1>Configuration</h1><div className="sub">Manage reusable non-sensitive settings and encrypted write-only credentials.</div></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
     <div className="card"><div className="section-head"><div><h2>Config maps</h2><p className="muted small">Reusable non-sensitive key/value settings.</p></div><button className="primary sm" onClick={() => setEditingMap("new")}>+ New config map</button></div>{maps.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Keys</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{maps.map((item) => <tr key={item.config_map_id}><td><b>{item.name}</b></td><td><KeyPills values={item.values} /></td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => setEditingMap(item)}>Edit</button><button className="sm danger" onClick={() => void removeMap(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No config maps yet.</b><div>Create one to store reusable application settings.</div></div>}</div>
-    <div className="card"><div className="section-head"><div><h2>Secrets</h2><p className="muted small">Named key/value credentials. Values are encrypted at rest and never displayed after saving.</p></div><button className="primary sm" onClick={() => setEditingSecret("new")}>+ New secret</button></div>{secrets.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Keys</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{secrets.map((item) => <tr key={item.secret_id}><td><b>{item.name}</b> <span className="badge">🔒</span></td><td>{item.keys.length ? <div className="key-pills">{item.keys.map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">No entries</span>}</td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => setEditingSecret(item)}>Replace</button><button className="sm danger" onClick={() => void removeSecret(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No secrets yet.</b><div>Create one for an LLM or knowledge-source credential.</div></div>}</div>
+    <div className="card"><div className="section-head"><div><h2>Secrets</h2><p className="muted small">Named key/value credentials. Values are encrypted at rest and never displayed after saving.</p></div><button className="primary sm" onClick={() => setEditingSecret("new")}>+ New secret</button></div>{secrets.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Keys</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{secrets.map((item) => <tr key={item.secret_id}><td><b>{item.name}</b> <span className="badge">🔒</span></td><td>{item.keys.length ? <div className="key-pills">{item.keys.map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">No entries</span>}</td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => setEditingSecret(item)}>Edit</button><button className="sm danger" onClick={() => void removeSecret(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No secrets yet.</b><div>Create one for an LLM or knowledge-source credential.</div></div>}</div>
   </section>;
 }
 
@@ -484,9 +694,9 @@ function App() {
   function navigate(route: string) { setPage(route); location.hash = route; }
   if (!authenticated) return <Login ready={() => setAuthenticated(true)} />;
   const agentRoute = /^agents\/([^/]+)\/([^/]+)$/.exec(page);
-  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <GroupChat />, skills: <AccountSkills />, state: <Configuration />, account: <Account /> };
+  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat />, skills: <AccountSkills />, state: <Configuration />, transfer: <AccountTransfer />, account: <Account /> };
   const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} /> : pages[page] ?? pages.fleet;
-  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent fleet"], ["chat", "Group chat"], ["skills", "Skills"], ["state", "Configuration"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
+  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["skills", "Skills"], ["state", "Configuration"], ["transfer", "Migration"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

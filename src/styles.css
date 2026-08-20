@@ -538,15 +538,33 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
 .memory small { color: var(--muted); }
 .subcard { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); margin-top: 14px; }
 .subcard h3 { margin: 0; font-size: 14px; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.check input { width: auto; margin: 0; }
 
-.chat-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 16px; }
-.room-list { display: flex; flex-direction: column; gap: 6px; align-self: start; }
-.room-list button { width: 100%; justify-content: flex-start; }
-.room-list button.active { color: var(--accent); background: var(--primary-soft); }
+.chat-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px; }
+
+/* Roster: rooms above, agents below, both selectable like an IM contact list. */
+.chat-sidebar { display: flex; flex-direction: column; gap: 6px; align-self: start; max-height: calc(100vh - 135px); overflow-y: auto; }
+.chat-sidebar h4 { margin: 10px 0 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.chat-sidebar h4:first-of-type { margin-top: 2px; }
+.chat-entry { width: 100%; justify-content: flex-start; gap: 8px; overflow: hidden; text-overflow: ellipsis; }
+.chat-entry.active { color: var(--accent); background: var(--primary-soft); }
+.chat-entry .hash { color: var(--muted); font-weight: 600; }
+.chat-entry .dot { flex: none; }
 .group-chat { display: grid; grid-template-rows: minmax(320px, 1fr) auto; height: calc(100vh - 135px); gap: 12px; }
 .group-chat .msg small { display: block; opacity: 0.7; margin-bottom: 3px; }
-.mention-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.mention-row .chip { cursor: pointer; height: auto; color: var(--accent); }
+/* The completion menu floats above the composer, so it never resizes the layout. */
+.mention-field { position: relative; flex: 1; display: flex; }
+.mention-field textarea { width: 100%; }
+.mention-menu {
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20;
+  margin: 0; padding: 4px; list-style: none; min-width: 240px; max-height: 240px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+.mention-menu button { width: 100%; justify-content: flex-start; border: none; background: none; font-family: var(--mono); }
+.mention-menu button.active, .mention-menu button:hover { background: var(--primary-soft); color: var(--accent); }
+.mention-menu .muted { font-family: inherit; }
 
 .resource-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .resource-row:last-of-type { border-bottom: 0; }
@@ -594,7 +612,8 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
   .sidebar .nav-link { width: auto; }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chat-layout { grid-template-columns: 1fr; }
-  .room-list { flex-direction: row; overflow-x: auto; }
+  .chat-sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; max-height: 30vh; }
+  .chat-sidebar .chat-entry { width: auto; }
   .group-chat { height: calc(100vh - 220px); }
   .entry-table { min-width: 680px; }
   .monitor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

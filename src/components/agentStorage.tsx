@@ -13,6 +13,11 @@ type AgentSecret = { secret_id: string; name: string; keys: string[]; entry_coun
 type AccountConfig = Scope & { config_map_id: string; name: string; values: Record<string, string>; updated_at: number };
 type AccountSecret = Scope & { secret_id: string; name: string; keys: string[]; entry_count: number; updated_at: number };
 type Entry = { key: string; value: string };
+// `stored` is the key this row was loaded under. A blank row still sitting on that key
+// is sent as null, which keeps the value the browser is never allowed to read back;
+// renaming the key makes it a new entry that needs a value of its own.
+type SecretEntry = { key: string; value: string; stored?: string };
+const keptEntry = (entry: SecretEntry) => !entry.value && entry.stored === entry.key;
 
 function ErrorBanner({ value }: { value: unknown }) {
   const message = value instanceof globalThis.Error ? value.message : String(value ?? "");
@@ -201,29 +206,31 @@ export function AgentConfigs({ agent }: { agent: AgentTarget }) {
 
 function AgentSecretEditor({ agent, initial, saved, cancel }: { agent: AgentTarget; initial?: AgentSecret; saved: () => void; cancel: () => void }) {
   const [name, setName] = useState(initial?.name ?? "");
-  const [entries, setEntries] = useState<Entry[]>(initial ? initial.keys.map((key) => ({ key, value: "" })) : [{ key: "", value: "" }]);
+  // Values are write-only, so an existing row starts blank and is sent as null — which
+  // tells the agent to keep the key file it already holds — unless it is typed into.
+  const [entries, setEntries] = useState<SecretEntry[]>(initial ? initial.keys.map((key) => ({ key, value: "", stored: key })) : [{ key: "", value: "" }]);
   const [revealed, setRevealed] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
-  function update(index: number, patch: Partial<Entry>) { setEntries((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry)); }
+  function update(index: number, patch: Partial<SecretEntry>) { setEntries((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry)); }
   async function save() {
-    const clean = entries.map((entry) => ({ key: entry.key.trim(), value: entry.value }));
+    const clean = entries.map((entry) => ({ ...entry, key: entry.key.trim() }));
     if (!name.trim()) return setError(new Error("Name is required."));
     if (!clean.length) return setError(new Error("A secret needs at least one key."));
     if (clean.some((entry) => !entry.key)) return setError(new Error("Every entry needs a key."));
-    if (clean.some((entry) => !entry.value)) return setError(new Error("Every entry needs a value. Stored values cannot be read back, so a save replaces all of them."));
+    if (clean.some((entry) => !entry.value && !keptEntry(entry))) return setError(new Error("Every new entry needs a value."));
     if (new Set(clean.map((entry) => entry.key)).size !== clean.length) return setError(new Error("Entry keys must be unique."));
     try {
-      const body = { name: name.trim(), values: Object.fromEntries(clean.map((entry) => [entry.key, entry.value])) };
+      const body = { name: name.trim(), values: Object.fromEntries(clean.map((entry) => [entry.key, keptEntry(entry) ? null : entry.value])) };
       if (initial) await api.put(`/agents/${agent.agent_id}/secrets/${initial.secret_id}`, body);
       else await api.post(`/agents/${agent.agent_id}/secrets`, body);
       setEntries([]); saved();
     } catch (exception) { setError(exception); }
   }
-  return <div className="stack secret-editor"><div className="section-head"><div><h2>{initial ? `Replace ${initial.name}` : "New agent secret"}</h2><p className="muted small">Sent straight to the online agent and stored as a mode-0600 file per key, under a directory named after the secret.</p></div><div className="row"><button className="primary" onClick={save}>Save secret</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
+  return <div className="stack secret-editor"><div className="section-head"><div><h2>{initial ? `Edit ${initial.name}` : "New agent secret"}</h2><p className="muted small">Sent straight to the online agent and stored as a mode-0600 file per key, under a directory named after the secret.</p></div><div className="row"><button className="primary" onClick={save}>Save secret</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
     <div className="field"><label>Secret name</label><input value={name} onChange={(event) => setName(event.target.value)} placeholder="service-account" /></div>
     <div className="section-head"><div><h3>Entries</h3><p className="muted small">One credential per row, for example <code>token</code> and <code>username</code>.</p></div><button className="sm" onClick={() => setEntries((current) => [...current, { key: "", value: "" }])}>+ Add entry</button></div>
-    <div className="table-wrap"><table className="entry-table"><thead><tr><th>Key</th><th>Value</th><th /></tr></thead><tbody>{entries.map((entry, index) => <tr key={index}><td><input value={entry.key} onChange={(event) => update(index, { key: event.target.value })} placeholder="token" /></td><td><div className="value-row"><input type={revealed === index ? "text" : "password"} value={entry.value} onChange={(event) => update(index, { value: event.target.value })} autoComplete="new-password" /><button className="sm" onClick={() => setRevealed(revealed === index ? null : index)}>{revealed === index ? "Hide" : "Show"}</button><label className="btn sm">Upload<input className="hidden" type="file" onChange={async (event) => { const file = event.target.files?.[0]; if (file) update(index, { value: await file.text() }); event.target.value = ""; }} /></label></div></td><td><button className="sm danger" onClick={() => setEntries((current) => current.filter((_, position) => position !== index))}>Remove</button></td></tr>)}</tbody></table></div>
-    <div className="banner warn">Agent secret values are write-only and never returned to Zidane Web, so saving replaces every key in this secret.</div>
+    <div className="table-wrap"><table className="entry-table"><thead><tr><th>Key</th><th>Value</th><th /></tr></thead><tbody>{entries.map((entry, index) => <tr key={index}><td><input value={entry.key} onChange={(event) => update(index, { key: event.target.value })} placeholder="token" /></td><td><div className="value-row"><input type={revealed === index ? "text" : "password"} value={entry.value} onChange={(event) => update(index, { value: event.target.value })} placeholder={keptEntry(entry) ? "Unchanged" : "Enter secret value"} autoComplete="new-password" /><button className="sm" onClick={() => setRevealed(revealed === index ? null : index)}>{revealed === index ? "Hide" : "Show"}</button><label className="btn sm">Upload<input className="hidden" type="file" onChange={async (event) => { const file = event.target.files?.[0]; if (file) update(index, { value: await file.text() }); event.target.value = ""; }} /></label></div></td><td><button className="sm danger" onClick={() => setEntries((current) => current.filter((_, position) => position !== index))}>Remove</button></td></tr>)}</tbody></table></div>
+    <div className="banner">Agent secret values are write-only and never returned to Zidane Web. Leave a row blank to keep its stored value, type into it to replace that value, or remove the row to delete the key.</div>
   </div>;
 }
 
@@ -254,7 +261,7 @@ export function AgentSecrets({ agent }: { agent: AgentTarget }) {
   }
   if (editing) return <AgentSecretEditor agent={agent} initial={editing === "new" ? undefined : editing} saved={() => { setEditing(null); void load(); }} cancel={() => setEditing(null)} />;
   return <div className="stack"><div className="section-head"><div><h2>Agent secrets</h2><p className="muted small">Write-only credentials stored inside {agent.name}; values never persist in MongoDB.</p></div><div className="row"><button onClick={load}>Refresh</button><button className="primary" onClick={() => setEditing("new")} disabled={!available}>+ New secret</button></div></div><ErrorBanner value={error} /><StorageNotice agent={agent} />
-    <div>{items.map((item) => <div className="resource-row" key={item.secret_id}><div><div className="row"><b>{item.name}</b><SourceBadge source={item.source} /></div><div className="key-pills">{item.keys.map((key) => <span className="chip" key={key}>{key}</span>)}{!item.entry_count && <span className="muted">No entries</span>}</div><div className="muted small">🔒 Write-only · updated {formatTime(item.updated_at)}</div></div><div className="row actions"><button className="sm" onClick={() => setEditing(item)} disabled={!available}>Replace</button><button className="sm danger" onClick={() => void remove(item)} disabled={!available}>Delete</button></div></div>)}{available && !items.length && <div className="empty compact">No secrets are stored on this agent.</div>}</div>
+    <div>{items.map((item) => <div className="resource-row" key={item.secret_id}><div><div className="row"><b>{item.name}</b><SourceBadge source={item.source} /></div><div className="key-pills">{item.keys.map((key) => <span className="chip" key={key}>{key}</span>)}{!item.entry_count && <span className="muted">No entries</span>}</div><div className="muted small">🔒 Write-only · updated {formatTime(item.updated_at)}</div></div><div className="row actions"><button className="sm" onClick={() => setEditing(item)} disabled={!available}>Edit</button><button className="sm danger" onClick={() => void remove(item)} disabled={!available}>Delete</button></div></div>)}{available && !items.length && <div className="empty compact">No secrets are stored on this agent.</div>}</div>
     <ImportPicker title="Import account secrets" description="Only secrets shared with this agent are listed. Zidane decrypts them just long enough to transfer them; values remain write-only." items={accountItems.map((item) => ({ id: item.secret_id, name: item.name, detail: `${item.entry_count} keys · ${describeScope(item)} · updated ${formatTime(item.updated_at)}${items.some((local) => local.source.scope === "account" && local.source.id === item.secret_id) ? " · imported" : ""}` }))} selected={selected} setSelected={setSelected} imported={() => void importSelected()} disabled={!available} />
     <AccountSyncButton agent={agent} done={load} disabled={!available} />
   </div>;

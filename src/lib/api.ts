@@ -164,6 +164,22 @@ export async function download(path: string, filename: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(href), 1_000);
 }
 
+/** POST that yields a file rather than JSON, for archives built on demand. */
+export async function downloadPost(path: string, body: unknown, filename: string): Promise<void> {
+  const send = () => fetch(BASE + path, {
+    method: "POST",
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let response = await send();
+  if (response.status === 401 && refreshToken && await refreshOnce()) response = await send();
+  if (!response.ok) throw await parseError(response);
+  const href = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = href; anchor.download = filename; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1_000);
+}
+
 export async function login(email: string, password: string) {
   const response = await fetch(`${BASE}/auth/login`, {
     method: "POST",
