@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { AVATAR_TONES, avatarTone, dayLabel, initials, opensNewDay, sameBlock } from "./chatFormat";
+
+const at = (iso: string) => new Date(iso).getTime() / 1000;
+
+describe("initials", () => {
+  it("takes the first and last word", () => {
+    expect(initials("worker one")).toBe("WO");
+    expect(initials("release-audit-bot")).toBe("RB");
+  });
+
+  it("takes two letters from a single word", () => {
+    expect(initials("auditor")).toBe("AU");
+    expect(initials("x")).toBe("X");
+  });
+
+  it("survives a name with nothing usable in it", () => {
+    expect(initials("   ")).toBe("?");
+  });
+});
+
+describe("avatarTone", () => {
+  it("is stable for a name and stays in range", () => {
+    for (const name of ["worker-1", "auditor", "You", "", "🙂"]) {
+      const tone = avatarTone(name);
+      expect(tone).toBe(avatarTone(name));
+      expect(tone).toBeGreaterThanOrEqual(0);
+      expect(tone).toBeLessThan(AVATAR_TONES);
+    }
+  });
+
+  it("spreads similar names across tones", () => {
+    const tones = new Set(["worker-1", "worker-2", "worker-3", "worker-4"].map(avatarTone));
+    expect(tones.size).toBeGreaterThan(1);
+  });
+});
+
+describe("sameBlock", () => {
+  const base = { author: "worker-1", time: at("2026-08-20T10:00:00Z") };
+
+  it("continues a block for the same author within the window", () => {
+    expect(sameBlock(base, { author: "worker-1", time: base.time + 60 })).toBe(true);
+  });
+
+  it("breaks on a different author", () => {
+    expect(sameBlock(base, { author: "You", time: base.time + 60 })).toBe(false);
+  });
+
+  it("breaks after a long pause", () => {
+    expect(sameBlock(base, { author: "worker-1", time: base.time + 600 })).toBe(false);
+  });
+
+  it("starts a block when there is nothing before it", () => {
+    expect(sameBlock(undefined, base)).toBe(false);
+  });
+});
+
+describe("opensNewDay", () => {
+  it("opens on the first message", () => {
+    expect(opensNewDay(undefined, at("2026-08-20T10:00:00Z"))).toBe(true);
+  });
+
+  it("stays closed within one local day", () => {
+    const morning = at("2026-08-20T09:00:00");
+    const evening = at("2026-08-20T21:00:00");
+    expect(opensNewDay(morning, evening)).toBe(false);
+  });
+
+  it("opens across a local midnight", () => {
+    expect(opensNewDay(at("2026-08-20T23:00:00"), at("2026-08-21T01:00:00"))).toBe(true);
+  });
+});
+
+describe("dayLabel", () => {
+  const now = new Date("2026-08-20T12:00:00").getTime();
+
+  it("names the recent days", () => {
+    expect(dayLabel(at("2026-08-20T09:00:00"), now)).toBe("Today");
+    expect(dayLabel(at("2026-08-19T23:30:00"), now)).toBe("Yesterday");
+  });
+
+  it("writes out anything older", () => {
+    const label = dayLabel(at("2026-08-01T09:00:00"), now);
+    expect(label).not.toBe("Today");
+    expect(label).not.toBe("Yesterday");
+    expect(label).toMatch(/1/);
+  });
+});

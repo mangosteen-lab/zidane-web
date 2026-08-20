@@ -1,9 +1,10 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { AgentConfigs, AgentSecrets, AgentSkills } from "./components/agentStorage";
 import { api, download, downloadPost, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
+import { avatarTone, clockTime, dayLabel, initials, opensNewDay, sameBlock } from "./lib/chatFormat";
 import { defaultModelSelection, modelCatalogFromCapabilities } from "./lib/modelCatalog";
 import { DEFAULT_SCOPE, Scope, describeScope, toggleAgent, visibleToAgent } from "./lib/scope";
 import { Markdown } from "./lib/markdown";
@@ -13,7 +14,7 @@ type Agent = {
   agent_id: string; name: string; agent_version: string; description: string;
   capacity: number; status: string; online: boolean; last_seen: number;
   capabilities: Record<string, unknown>; telemetry?: Record<string, any>;
-  llm_profile_id?: string; applied_llm_profile_id?: string; chat_conversation_id?: string;
+  chat_conversation_id?: string;
 };
 type Secret = Scope & { secret_id: string; name: string; keys: string[]; entry_count: number; updated_at: number };
 type ConfigMap = Scope & { config_map_id: string; name: string; values: Record<string, string>; updated_at: number };
@@ -25,8 +26,8 @@ type SecretEntry = { key: string; value: string; stored?: string };
 const keptEntry = (entry: SecretEntry) => !entry.value && entry.stored === entry.key;
 type Profile = {
   profile_id: string; name: string; provider: string; model: string;
-  credential_configured: boolean; credential_key?: string | null; base_url?: string; api?: string;
-  thinking_level: string; tools: string[];
+  secret_name?: string | null; secret_key?: string | null; base_url?: string; api?: string;
+  thinking_level: string; tools: string[]; is_default: boolean;
 };
 type LLMAuthPrompt = {
   prompt_id: string; type: "text" | "manual_code" | "select"; message: string;
@@ -89,7 +90,72 @@ function Login({ ready }: { ready: () => void }) {
   </form></main>;
 }
 
-function AgentChat({ agent, heading }: { agent: Agent; heading?: string }) {
+/** One entry in a chat stream, already resolved to who said it and when. */
+type Post = { id: string; author: string; time: number; body: ReactNode };
+
+function Avatar({ name, size }: { name: string; size?: "sm" }) {
+  const broadcast = name === "all";
+  return <span className={`chat-avatar ${size ?? ""} ${broadcast ? "all" : `tone-${avatarTone(name)}`}`}>
+    {broadcast ? "@" : initials(name)}
+  </span>;
+}
+
+/** The flat transcript: a block per speaker, a divider per day. */
+function ChatStream({ posts, empty, streamRef, onScroll }: { posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void }) {
+  if (!posts.length) return <div className="chat-stream" ref={streamRef} onScroll={onScroll}><div className="chat-blank">{empty}</div></div>;
+  return <div className="chat-stream" ref={streamRef} onScroll={onScroll}>
+    {posts.map((post, index) => {
+      const previous = posts[index - 1];
+      const divider = opensNewDay(previous?.time, post.time);
+      // A day divider always restarts the block, whoever spoke last.
+      const grouped = !divider && sameBlock(previous, post);
+      return <Fragment key={post.id}>
+        {divider && <div className="chat-day"><span>{dayLabel(post.time)}</span></div>}
+        <div className={`chat-msg ${grouped ? "grouped" : ""}`}>
+          <div className="chat-gutter">{grouped ? <span className="chat-hover-time">{clockTime(post.time)}</span> : <Avatar name={post.author} />}</div>
+          <div>
+            {!grouped && <div className="chat-meta"><span className="chat-author">{post.author}</span><span className="chat-time">{clockTime(post.time)}</span></div>}
+            {post.body}
+          </div>
+        </div>
+      </Fragment>;
+    })}
+  </div>;
+}
+
+function ChatHeader({ title, hash, topic, badge, actions }: { title: string; hash?: boolean; topic: string; badge?: ReactNode; actions?: ReactNode }) {
+  return <header className="chat-header">
+    <div><h2>{hash && <span className="hash">#</span>}{title}{badge}</h2><p className="topic">{topic}</p></div>
+    <div className="row">{actions}</div>
+  </header>;
+}
+
+/** The bordered composer box: textarea above, hint and Send below. */
+function Composer({ value, setValue, onSend, disabled, placeholder, hint, extra, inputRef, onKeyDown, onCaret, onBlur }: {
+  value: string; setValue: (next: string) => void; onSend: () => void; disabled?: boolean;
+  placeholder: string; hint: ReactNode; extra?: ReactNode;
+  inputRef?: React.Ref<HTMLTextAreaElement>;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onCaret?: (value: string, caret: number) => void;
+  onBlur?: () => void;
+}) {
+  return <div className="chat-composer">
+    {extra}
+    <div className="composer-box">
+      <textarea ref={inputRef} value={value} placeholder={placeholder}
+        onChange={(event) => { setValue(event.target.value); onCaret?.(event.target.value, event.target.selectionStart); }}
+        onClick={(event) => onCaret?.(value, event.currentTarget.selectionStart)}
+        onBlur={onBlur}
+        onKeyDown={(event) => {
+          if (onKeyDown) { onKeyDown(event); if (event.defaultPrevented) return; }
+          if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); onSend(); }
+        }} />
+      <div className="composer-bar"><span className="composer-hint">{hint}</span><button className="primary sm" onClick={onSend} disabled={disabled || !value.trim()}>Send</button></div>
+    </div>
+  </div>;
+}
+
+function AgentChat({ agent, heading, action }: { agent: Agent; heading?: string; action?: ReactNode }) {
   const [text, setText] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -133,19 +199,27 @@ function AgentChat({ agent, heading }: { agent: Agent; heading?: string }) {
       setTurns([]); setConversation(result.conversation_id);
     } catch (exception) { setError(exception); }
   }
-  return <div className="stack"><ErrorBanner value={error} />
-    <div className="section-head"><div><h2>{heading ?? "Chat"}</h2><p className="muted small">One continuing Pi session per agent. Its durable memory outlives a reset; the exchange below does not.</p></div><button className="sm" onClick={() => void reset()} disabled={!loaded}>New conversation</button></div>
-    <div className="conversation" ref={log} onScroll={trackScroll}>
-      {turns.map((turn) => <div className="turn" key={turn.delivery_id}>
-        <div className="msg user">{turn.prompt || <span className="muted">(prompt no longer retained)</span>}</div>
-        <div className="msg assistant">{turn.answer ? <Markdown text={turn.answer} /> : <span className="muted">{turn.status === "running" ? "Agent is working…" : "No text in this reply."}</span>}
-          {turn.status !== "running" && turn.status !== "completed" && <div className="row"><span className={`badge ${turn.status === "cancelled" ? "QUEUED" : "FAILED"}`}>{turn.status}</span>{turn.error && <span className="error-text">{turn.error}</span>}</div>}
-        </div>
-      </div>)}
-      {loaded && !turns.length && <div className="empty compact">No conversation yet. Send a prompt to start a Pi session.</div>}
+  // Each turn is two posts: the prompt, then whatever came back for it.
+  const posts: Post[] = turns.flatMap((turn) => [
+    { id: `${turn.delivery_id}-ask`, author: "You", time: turn.created, body: <div className="chat-text">{turn.prompt || <span className="muted">(prompt no longer retained)</span>}</div> },
+    { id: `${turn.delivery_id}-reply`, author: agent.name, time: turn.created, body: <div className="chat-text">
+      {turn.answer ? <Markdown text={turn.answer} /> : <span className="muted">{turn.status === "running" ? "Working…" : "No text in this reply."}</span>}
+      {turn.status !== "running" && turn.status !== "completed" && <div className="chat-status"><span className={`badge ${turn.status === "cancelled" ? "QUEUED" : "FAILED"}`}>{turn.status}</span>{turn.error && <span className="error-text">{turn.error}</span>}</div>}
+    </div> },
+  ]);
+
+  return <section className="card chat-main">
+    <ChatHeader title={heading ?? "Chat"} topic="One continuing Pi session. Durable memory outlives a reset; this exchange does not."
+      badge={<span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span>}
+      actions={<>{action}<button className="sm" onClick={() => void reset()} disabled={!loaded}>New conversation</button></>} />
+    <ChatStream posts={posts} streamRef={log} onScroll={trackScroll}
+      empty={loaded ? <>No conversation with <b>{agent.name}</b> yet. Send a prompt to start a Pi session.</> : "Loading…"} />
+    <div><ErrorBanner value={error} />
+      <Composer value={text} setValue={setText} onSend={() => void send()} disabled={!agent.online}
+        placeholder={`Message ${agent.name}`}
+        hint={agent.online ? <><b>Enter</b> sends · <b>Shift+Enter</b> adds a line</> : "Agent is offline"} />
     </div>
-    <div className="chat-input"><textarea value={text} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); } }} placeholder={`Ask ${agent.name} to do something… Enter sends, Shift+Enter adds a line.`} /><button className="primary" disabled={!agent.online || !text.trim()} onClick={send}>Send</button></div>
-  </div>;
+  </section>;
 }
 
 function AgentMemory({ agent }: { agent: Agent }) {
@@ -185,10 +259,9 @@ function AgentMonitor({ agent }: { agent: Agent }) {
     load(); const timer = setInterval(load, 4000); return () => clearInterval(timer);
   }, [agent.agent_id]);
   const current = metrics.current ?? {};
-  const llmConfigured = Boolean(agent.llm_profile_id);
-  const llmApplied = llmConfigured && agent.applied_llm_profile_id === agent.llm_profile_id;
+  const signedIn = modelCatalogFromCapabilities(agent.capabilities).filter((provider) => provider.configured);
   return <div className="stack"><ErrorBanner value={error} />
-    <div className="stat-grid monitor-stats"><div className="stat"><small>Sessions</small><b>{current.capacity_used ?? 0} / {current.capacity ?? agent.capacity}</b></div><div className="stat"><small>Memory RSS</small><b>{formatBytes(current.rss_bytes)}</b></div><div className="stat"><small>Uptime</small><b>{Math.round(current.uptime_seconds ?? 0)}s</b></div><div className="stat"><small>Heartbeat</small><b>{formatTime(current.observed_at)}</b></div><div className="stat"><small>LLM</small><b>{llmConfigured ? "Configured" : "Not configured"}</b>{llmConfigured && <div className={`badge ${llmApplied ? "COMPLETED" : "QUEUED"}`}>{llmApplied ? "APPLIED" : "PENDING"}</div>}</div></div>
+    <div className="stat-grid monitor-stats"><div className="stat"><small>Sessions</small><b>{current.capacity_used ?? 0} / {current.capacity ?? agent.capacity}</b></div><div className="stat"><small>Memory RSS</small><b>{formatBytes(current.rss_bytes)}</b></div><div className="stat"><small>Uptime</small><b>{Math.round(current.uptime_seconds ?? 0)}s</b></div><div className="stat"><small>Heartbeat</small><b>{formatTime(current.observed_at)}</b></div><div className="stat"><small>LLM</small><b>{signedIn.length ? "Signed in" : "Not signed in"}</b>{signedIn.length > 0 && <div className="muted small">{signedIn.map((provider) => provider.name).join(", ")}</div>}</div></div>
     <div className="log">{logs.length ? logs.map((item) => `${formatTime(item.created)} ${item.level.toUpperCase().padEnd(8)} ${item.message}`).join("\n") : "No agent logs received."}</div>
   </div>;
 }
@@ -203,12 +276,12 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
 
 function AgentPage({ agentId, section, navigate }: { agentId: string; section: string; navigate: (route: string) => void }) {
   const [agent, setAgent] = useState<Agent | null>(null); const [error, setError] = useState<unknown>(null);
-  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["chat", "Chat"], ["skills", "Skills"], ["config", "Config"], ["secrets", "Secrets"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Migration"]];
+  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["skills", "Skills"], ["config", "Config"], ["secrets", "Secrets"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Migration"]];
   const active = sections.some(([key]) => key === section) ? section : "overview";
   useEffect(() => { const load = () => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError); load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, [agentId]);
   if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agents</button><ErrorBanner value={error} /></section>;
   if (!agent) return <section><div className="empty">Loading agent…</div></section>;
-  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "chat" ? <AgentChat agent={agent} /> : active === "skills" ? <AgentSkills agent={agent} /> : active === "config" ? <AgentConfigs agent={agent} /> : active === "secrets" ? <AgentSecrets agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : active === "knowledge" ? <AgentKnowledge agent={agent} /> : <AgentTransfer agent={agent} />;
+  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "skills" ? <AgentSkills agent={agent} /> : active === "config" ? <AgentConfigs agent={agent} /> : active === "secrets" ? <AgentSecrets agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : active === "knowledge" ? <AgentKnowledge agent={agent} /> : <AgentTransfer agent={agent} />;
   return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agents</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
 }
 
@@ -255,8 +328,7 @@ function RoomChat({ room, agents }: { room: Room; agents: Agent[] }) {
     restoreCaret.current = null;
   }, [text]);
 
-  function retarget(value: string, caret: number) {
-    setText(value);
+  function trackCaret(value: string, caret: number) {
     setMention(mentionToken(value, caret));
     setHighlight(0);
   }
@@ -282,34 +354,37 @@ function RoomChat({ room, agents }: { room: Room; agents: Agent[] }) {
       if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); complete(matches[highlight] ?? matches[0]); return; }
       if (event.key === "Escape") { event.preventDefault(); setMention(null); return; }
     }
-    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); }
   }
 
-  return <div className="card group-chat">
-    <div className="chat-log" ref={log}>
-      {messages.map((message) => <div className={`msg ${message.author_type === "user" ? "user" : "assistant"}`} key={message.message_id}><small>{message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id}</small><div>{message.text}</div></div>)}
-      {!messages.length && <div className="empty compact">Nothing said in #{room.name} yet.</div>}
+  const posts: Post[] = messages.map((message) => ({
+    id: message.message_id,
+    author: message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id,
+    time: message.created,
+    body: <div className="chat-text">{message.text}</div>,
+  }));
+
+  const menu = mention && matches.length > 0 ? <ul className="mention-menu">{matches.map((name, index) => <li key={name}>
+    {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
+    <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name); }}>
+      <Avatar name={name} size="sm" />
+      <span className="name">@{name}</span>
+      <span className="hint">{name === "all" ? "every agent in the room" : agents.find((agent) => agent.name === name)?.online ? "online" : "offline"}</span>
+    </button>
+  </li>)}</ul> : null;
+
+  return <section className="card chat-main">
+    <ChatHeader title={room.name} hash topic={`${agents.length} agent${agents.length === 1 ? "" : "s"} reachable — mention @all or an agent by name to dispatch.`} />
+    <ChatStream posts={posts} streamRef={log} empty={<>Nothing said in <b>#{room.name}</b> yet.</>} />
+    <div><ErrorBanner value={error} />
+      <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={input} extra={menu}
+        onCaret={trackCaret} onKeyDown={keyDown} onBlur={() => setMention(null)}
+        placeholder={`Message #${room.name}`}
+        hint={<><b>@</b> mentions · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>} />
     </div>
-    <div>
-      <ErrorBanner value={error} />
-      <div className="chat-input">
-        <div className="mention-field">
-          {mention && matches.length > 0 && <ul className="mention-menu">{matches.map((name, index) => <li key={name}>
-            {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
-            <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name); }}>@{name}{name === "all" && <span className="muted small"> every agent in the room</span>}</button>
-          </li>)}</ul>}
-          <textarea ref={input} value={text} placeholder={`Message #${room.name} — type @ to mention. Enter sends, Shift+Enter adds a line.`}
-            onChange={(event) => retarget(event.target.value, event.target.selectionStart)}
-            onClick={(event) => retarget(text, event.currentTarget.selectionStart)}
-            onKeyDown={keyDown} onBlur={() => setMention(null)} />
-        </div>
-        <button className="primary" onClick={() => void send()} disabled={!text.trim()}>Send</button>
-      </div>
-    </div>
-  </div>;
+  </section>;
 }
 
-function Chat() {
+function Chat({ manage }: { manage: (agentId: string) => void }) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [target, setTarget] = useState<ChatTarget | null>(null);
@@ -351,19 +426,19 @@ function Chat() {
   const activeAgent = target?.kind === "agent" ? agents.find((item) => item.agent_id === target.id) ?? null : null;
 
   return <section><div className="page-head"><div><h1>Chat</h1><div className="sub">Rooms relay between agents with @all or @agent-name; picking an agent opens a direct conversation with just that one.</div></div><button onClick={() => void createRoom()}>New room</button></div><ErrorBanner value={error} />
-    <div className="chat-layout">
-      <aside className="card chat-sidebar">
-        {rooms.length + agents.length > SEARCHABLE_AT && <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search rooms and agents" />}
-        <h4>Rooms</h4>
-        {shownRooms.map((item) => <button key={item.room_id} className={`chat-entry ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => setTarget({ kind: "room", id: item.room_id })}><span className="hash">#</span>{item.name}</button>)}
-        {!shownRooms.length && <div className="muted small">{filter ? "No matching room." : "No rooms yet."}</div>}
-        <h4>Agents</h4>
-        {shownAgents.map((item) => <button key={item.agent_id} className={`chat-entry ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => setTarget({ kind: "agent", id: item.agent_id })}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"}`} />{item.name}</button>)}
-        {!shownAgents.length && <div className="muted small">{filter ? "No matching agent." : "No agents registered."}</div>}
+    <div className="chat-shell">
+      <aside className="card chat-rail">
+        {rooms.length + agents.length > SEARCHABLE_AT && <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" />}
+        <div className="rail-heading"><span>Rooms</span><span className="count">{shownRooms.length}</span></div>
+        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => setTarget({ kind: "room", id: item.room_id })}><span className="hash">#</span><span className="label">{item.name}</span></button>)}
+        {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}
+        <div className="rail-heading"><span>Direct messages</span><span className="count">{shownAgents.length}</span></div>
+        {shownAgents.map((item) => <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => setTarget({ kind: "agent", id: item.agent_id })}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"}`} /><span className="label">{item.name}</span></button>)}
+        {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
       {activeRoom ? <RoomChat key={activeRoom.room_id} room={activeRoom} agents={agents} />
-        : activeAgent ? <div className="card" key={activeAgent.agent_id}><AgentChat agent={activeAgent} heading={activeAgent.name} /></div>
-        : <div className="card empty">Pick a room or an agent on the left to start talking.</div>}
+        : activeAgent ? <AgentChat key={activeAgent.agent_id} agent={activeAgent} heading={activeAgent.name} action={<button className="sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>} />
+        : <div className="card chat-main"><div className="chat-blank">Pick a room or an agent on the left to start talking.</div></div>}
     </div>
   </section>;
 }
@@ -422,8 +497,7 @@ function AgentModels({ agent }: { agent: Agent }) {
   async function createProfile() {
     if (!selectedProvider) return;
     try {
-      const created = await api.post<Profile>(`/agents/${agent.agent_id}/llm-profiles`, { ...profile, provider: selectedProvider.id, secret_id: null, base_url: profile.base_url || null, api: profile.api || null });
-      await api.put(`/agents/${agent.agent_id}/llm-profile/${created.profile_id}`, {});
+      await api.post<Profile>(`/agents/${agent.agent_id}/llm-profiles`, { ...profile, provider: selectedProvider.id, base_url: profile.base_url || null, api: profile.api || null, set_default: true });
       setProfile((current) => ({ ...current, name: "" })); await load();
     }
     catch (exception) { setError(exception); }
@@ -432,7 +506,7 @@ function AgentModels({ agent }: { agent: Agent }) {
     <div className="llm-wizard"><div className="wizard-step"><div className="step-title"><span>1</span><div><h3>Choose provider</h3><p className="muted small">Providers and capabilities come from this agent's Pi SDK.</p></div></div><div className="field"><label>LLM provider</label><select value={providerId} onChange={(event) => chooseProvider(event.target.value)}>{catalog.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} ({provider.id})</option>)}</select></div>{selectedProvider && !selectedProvider.reported && <div className="banner warn">This is a fallback catalog. Update and reconnect the agent before authenticating.</div>}</div>
       <div className={`wizard-step ${!selectedProvider ? "locked" : ""}`}><div className="step-title"><span>2</span><div><h3>Sign in</h3><p className="muted small">Use one of the authentication methods supported by {selectedProvider?.name ?? "the provider"}.</p></div></div>{selectedProvider && <><div className="field"><label>Authentication method</label><select value={authMethod} onChange={(event) => { setAuthMethod(event.target.value as "api_key" | "oauth"); setFlow(null); }} disabled={!selectedProvider.auth.length}>{selectedProvider.auth.map((method) => <option key={method.type} value={method.type}>{method.type === "api_key" ? "API key" : method.subscription ? "Subscription OAuth" : "OAuth"} — {method.name}</option>)}</select></div>{authMethod === "api_key" && <div className="field"><label>Zidane secret containing the API key</label><div className="row"><select value={secretId} onChange={(event) => { setSecretId(event.target.value); setSecretKey(""); }}><option value="">Select a secret</option>{secrets.map((item) => <option key={item.secret_id} value={item.secret_id}>{item.name}</option>)}</select><select value={secretKey || chosenSecret?.keys[0] || ""} onChange={(event) => setSecretKey(event.target.value)} disabled={!chosenSecret}>{(chosenSecret?.keys ?? []).map((key) => <option key={key} value={key}>{key}</option>)}</select></div>{!secrets.length && <p className="muted small">Create a Secret in Configuration and make it visible to this agent first.</p>}</div>}<div className="row"><button className="primary" onClick={startAuthentication} disabled={!agent.online || !selectedProvider.reported || !selectedProvider.auth.length || (authMethod === "api_key" && !secretId)}>{connected ? "Sign in again" : "Start sign-in"}</button>{connected && <span className="badge COMPLETED">CONNECTED{selectedProvider.configuredAuthType ? ` · ${selectedProvider.configuredAuthType}` : ""}</span>}</div>{flow && <div className="auth-flow"><div className="spread"><b>Authentication</b><span className={`badge ${flow.status === "succeeded" ? "COMPLETED" : flow.status === "failed" ? "FAILED" : "RUNNING"}`}>{flow.status.toUpperCase().replace("_", " ")}</span></div>{flow.event?.type === "device_code" && <div className="device-code"><p>Open the provider sign-in page and enter this one-time code:</p><code>{flow.event.user_code}</code><a className="btn primary" href={flow.event.verification_uri} target="_blank" rel="noreferrer">Open sign-in page</a></div>}{flow.event?.type === "auth_url" && <div><p>{flow.event.instructions || "Complete sign-in in your browser."}</p><a className="btn primary" href={flow.event.url} target="_blank" rel="noreferrer">Open sign-in page</a></div>}{["info", "progress"].includes(String(flow.event?.type)) && <p>{flow.event?.message}</p>}{flow.prompt && <div className="auth-prompt"><p>{flow.prompt.message}</p>{flow.prompt.type === "select" ? <select value={promptValue || flow.prompt.options?.find((option) => option.id === "device_code")?.id || flow.prompt.options?.[0]?.id || ""} onChange={(event) => setPromptValue(event.target.value)}>{flow.prompt.options?.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : <input value={promptValue} placeholder={flow.prompt.placeholder || "Paste the authorization result"} onChange={(event) => setPromptValue(event.target.value)} />}<button onClick={answerPrompt} disabled={flow.prompt.type !== "select" && !promptValue}>Continue</button></div>}{flow.error && <div className="error-text">{flow.error}</div>}{!["succeeded", "failed", "cancelled"].includes(flow.status) && <button className="sm danger" onClick={() => api.del(`/agents/${agent.agent_id}/llm-auth/${flow.flow_id}`).then(() => setFlow({ ...flow, status: "cancelled" })).catch(setError)}>Cancel sign-in</button>}</div>}</>}</div>
       <div className={`wizard-step ${!connected ? "locked" : ""}`}><div className="step-title"><span>3</span><div><h3>Choose model</h3><p className="muted small">Model selection unlocks after provider authentication succeeds.</p></div></div>{connected ? <><div className="agent-form"><div className="field full"><label>Profile name</label><input placeholder={`${selectedProvider?.name ?? "LLM"} profile`} value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} /></div><div className="field"><label>Model</label><select value={profile.model} onChange={(event) => setProfile({ ...profile, model: event.target.value })}>{availableModels.map((model) => <option key={model.id} value={model.id}>{model.name} ({model.id})</option>)}</select></div><div className="field"><label>Reasoning level</label><select value={profile.thinking_level} onChange={(event) => setProfile({ ...profile, thinking_level: event.target.value })}><option>off</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></div></div><details><summary>Advanced custom endpoint</summary><div className="row"><input placeholder="Custom base URL (optional)" value={profile.base_url} onChange={(event) => setProfile({ ...profile, base_url: event.target.value })} /><select value={profile.api} onChange={(event) => setProfile({ ...profile, api: event.target.value })}><option value="">Built-in provider</option><option>openai-responses</option><option>openai-completions</option><option>anthropic-messages</option><option>google-generative-ai</option></select></div></details><button className="primary" onClick={createProfile} disabled={!profile.name.trim() || !profile.model}>Save and use profile</button></> : <div className="empty compact">Complete provider sign-in to choose a model.</div>}</div></div>
-    <div><h3>Saved profiles</h3>{profiles.map((item) => <div className="resource-row" key={item.profile_id}><div><b>{item.name}</b>{agent.llm_profile_id === item.profile_id && <span className="badge COMPLETED">ACTIVE</span>}<div className="muted">{item.provider} / {item.model} · {item.thinking_level}</div></div><div className="row"><button className="sm" disabled={agent.llm_profile_id === item.profile_id} onClick={() => api.put(`/agents/${agent.agent_id}/llm-profile/${item.profile_id}`, {}).then(load).catch(setError)}>Use</button><button className="sm danger" disabled={agent.llm_profile_id === item.profile_id} onClick={() => api.del(`/agents/${agent.agent_id}/llm-profiles/${item.profile_id}`).then(load).catch(setError)}>Delete</button></div></div>)}{!profiles.length && <div className="empty compact">No LLM profiles configured.</div>}</div>
+    <div><h3>Saved profiles</h3>{profiles.map((item) => <div className="resource-row" key={item.profile_id}><div><b>{item.name}</b>{item.is_default && <span className="badge COMPLETED">ACTIVE</span>}<div className="muted">{item.provider} / {item.model} · {item.thinking_level}</div></div><div className="row"><button className="sm" disabled={item.is_default} onClick={() => api.put(`/agents/${agent.agent_id}/llm-profile/${item.profile_id}`, {}).then(load).catch(setError)}>Use</button><button className="sm danger" disabled={item.is_default} onClick={() => api.del(`/agents/${agent.agent_id}/llm-profiles/${item.profile_id}`).then(load).catch(setError)}>Delete</button></div></div>)}{!profiles.length && <div className="empty compact">No LLM profiles configured.</div>}</div>
   </div>;
 }
 
@@ -694,7 +768,7 @@ function App() {
   function navigate(route: string) { setPage(route); location.hash = route; }
   if (!authenticated) return <Login ready={() => setAuthenticated(true)} />;
   const agentRoute = /^agents\/([^/]+)\/([^/]+)$/.exec(page);
-  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat />, skills: <AccountSkills />, state: <Configuration />, transfer: <AccountTransfer />, account: <Account /> };
+  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, skills: <AccountSkills />, state: <Configuration />, transfer: <AccountTransfer />, account: <Account /> };
   const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} /> : pages[page] ?? pages.fleet;
   return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["skills", "Skills"], ["state", "Configuration"], ["transfer", "Migration"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
 }

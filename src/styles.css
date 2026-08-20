@@ -383,7 +383,6 @@ label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px
 /* ----------------------------------------------------------------- chat */
 
 .chat { display: grid; grid-template-rows: 1fr auto; height: calc(100vh - 120px); gap: 12px; }
-.chat-log { overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
 .msg { border-radius: var(--radius); padding: 10px 14px; max-width: 85%; }
 .msg.user { background: var(--primary); color: var(--primary-text); align-self: flex-end; }
 .msg.assistant {
@@ -404,8 +403,6 @@ label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px
   background: var(--bg); border-radius: var(--radius-sm); padding: 10px; overflow: auto;
   max-height: 240px; font-size: 12px; margin: 8px 0;
 }
-.chat-input { display: flex; gap: 8px; }
-.chat-input textarea { min-height: 62px; }
 
 /* The run's own Q&A on the execution page — same message shapes as the assistant
    chat, but bounded so it never pushes the steps off the screen. */
@@ -455,11 +452,6 @@ label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px
 code { font-family: var(--mono); overflow-wrap: anywhere; }
 hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
 .hidden { display: none; }
-
-.conversation { min-height: 200px; max-height: 48vh; overflow: auto; padding: 8px; background: var(--surface-2); border-radius: var(--radius); display: flex; flex-direction: column; gap: 12px; }
-.conversation .turn { display: flex; flex-direction: column; gap: 6px; }
-.conversation .msg.user { white-space: pre-wrap; }
-.conversation .msg.assistant { max-width: 100%; }
 
 /* Rendered agent Markdown. Tight vertical rhythm: a reply is usually a few short
    blocks inside a bubble, not a document. */
@@ -541,30 +533,136 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .check input { width: auto; margin: 0; }
 
-.chat-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px; }
+/* --------------------------------------------------- chat panel
+ *
+ * A rail of conversations beside one stream, in the shape Slack made familiar. The
+ * stream is a flat transcript rather than alternating bubbles: consecutive messages
+ * from one speaker collapse into a block, so a long relay between several agents
+ * reads top to bottom instead of zig-zagging.
+ */
 
-/* Roster: rooms above, agents below, both selectable like an IM contact list. */
-.chat-sidebar { display: flex; flex-direction: column; gap: 6px; align-self: start; max-height: calc(100vh - 135px); overflow-y: auto; }
-.chat-sidebar h4 { margin: 10px 0 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-.chat-sidebar h4:first-of-type { margin-top: 2px; }
-.chat-entry { width: 100%; justify-content: flex-start; gap: 8px; overflow: hidden; text-overflow: ellipsis; }
-.chat-entry.active { color: var(--accent); background: var(--primary-soft); }
-.chat-entry .hash { color: var(--muted); font-weight: 600; }
-.chat-entry .dot { flex: none; }
-.group-chat { display: grid; grid-template-rows: minmax(320px, 1fr) auto; height: calc(100vh - 135px); gap: 12px; }
-.group-chat .msg small { display: block; opacity: 0.7; margin-bottom: 3px; }
-/* The completion menu floats above the composer, so it never resizes the layout. */
-.mention-field { position: relative; flex: 1; display: flex; }
-.mention-field textarea { width: 100%; }
-.mention-menu {
-  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 20;
-  margin: 0; padding: 4px; list-style: none; min-width: 240px; max-height: 240px; overflow-y: auto;
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+.chat-shell {
+  display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px;
+  height: calc(100vh - 132px); min-height: 440px;
 }
-.mention-menu button { width: 100%; justify-content: flex-start; border: none; background: none; font-family: var(--mono); }
-.mention-menu button.active, .mention-menu button:hover { background: var(--primary-soft); color: var(--accent); }
-.mention-menu .muted { font-family: inherit; }
+
+/* --- rail --- */
+.chat-rail { display: flex; flex-direction: column; gap: 1px; padding: 12px; overflow-y: auto; }
+.chat-rail > input { margin-bottom: 10px; height: 32px; font-size: 13px; }
+.rail-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 16px 8px 5px; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted);
+}
+.rail-heading:first-of-type, .chat-rail > input + .rail-heading { margin-top: 2px; }
+.rail-heading .count { font-variant-numeric: tabular-nums; font-weight: 600; opacity: 0.7; }
+.rail-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 32px;
+  padding: 0 8px; border: 0; border-radius: var(--radius-sm);
+  background: none; box-shadow: none; color: var(--text);
+  font-size: 14px; font-weight: 400;
+}
+.rail-item:hover:not(:disabled) { background: var(--surface-2); }
+.rail-item.active { background: var(--primary-soft); color: var(--accent); font-weight: 600; }
+.rail-item .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-item .hash { flex: none; color: var(--muted); font-weight: 600; }
+.rail-item.active .hash { color: inherit; }
+.rail-item .dot { flex: none; }
+.rail-empty { padding: 3px 8px 6px; font-size: 13px; color: var(--muted); }
+
+/* --- conversation --- */
+.chat-main {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 0; overflow: hidden; min-width: 0;
+}
+.chat-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 11px 18px; border-bottom: 1px solid var(--border);
+}
+.chat-header h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.chat-header h2 .hash { color: var(--muted); }
+.chat-header .topic { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
+
+.chat-stream { overflow-y: auto; padding: 10px 0 14px; }
+.chat-blank { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--muted); }
+
+.chat-day {
+  display: flex; align-items: center; gap: 12px; margin: 14px 18px;
+  font-size: 12px; font-weight: 600; color: var(--muted);
+}
+.chat-day::before, .chat-day::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+
+.chat-msg { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 11px; padding: 6px 18px; }
+.chat-msg:hover { background: var(--surface-2); }
+.chat-msg.grouped { padding-top: 1px; padding-bottom: 1px; }
+.chat-gutter { display: flex; justify-content: center; }
+.chat-hover-time {
+  font-size: 10.5px; line-height: 1.6; color: var(--muted);
+  opacity: 0; font-variant-numeric: tabular-nums;
+}
+.chat-msg:hover .chat-hover-time { opacity: 1; }
+.chat-meta { display: flex; align-items: baseline; gap: 8px; margin-bottom: 1px; }
+.chat-author { font-weight: 700; font-size: 14px; }
+.chat-time { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chat-text { font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Markdown brings its own block spacing; pre-wrap would double every blank line. */
+.chat-text .markdown { white-space: normal; }
+.chat-status { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+
+.chat-avatar {
+  width: 36px; height: 36px; border-radius: var(--radius-md); flex: none;
+  display: grid; place-items: center; user-select: none;
+  font-size: 12.5px; font-weight: 700; color: #fff;
+}
+.chat-avatar.sm { width: 22px; height: 22px; border-radius: var(--radius-sm); font-size: 9.5px; }
+.chat-avatar.all { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+/* Six fixed tones, chosen per name so a speaker keeps one colour across sessions. */
+.chat-avatar.tone-0 { background: #0f766e; }
+.chat-avatar.tone-1 { background: #b45309; }
+.chat-avatar.tone-2 { background: #6d28d9; }
+.chat-avatar.tone-3 { background: #be123c; }
+.chat-avatar.tone-4 { background: #1d4ed8; }
+.chat-avatar.tone-5 { background: #4d7c0f; }
+
+/* --- composer --- */
+.chat-composer { position: relative; padding: 0 18px 16px; }
+.composer-box {
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface); box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.composer-box:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.composer-box textarea {
+  display: block; width: 100%; min-height: 42px; max-height: 210px; margin: 0;
+  padding: 10px 12px 2px; border: 0; background: none; box-shadow: none; resize: none;
+  font-family: var(--sans); font-size: 14px; line-height: 1.5;
+}
+.composer-box textarea:focus { outline: none; box-shadow: none; }
+.composer-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 4px 8px 8px 12px;
+}
+.composer-hint { font-size: 11.5px; color: var(--muted); }
+.composer-hint b { font-weight: 600; color: var(--text); }
+
+/* Floats over the stream, so opening it never resizes the composer. */
+.mention-menu {
+  position: absolute; bottom: calc(100% + 2px); left: 18px; right: 18px; z-index: 20;
+  margin: 0; padding: 5px; list-style: none; max-height: 246px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+}
+.mention-menu button {
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 34px;
+  justify-content: flex-start; padding: 0 7px; border: 0; background: none;
+  box-shadow: none; border-radius: var(--radius-sm); font-size: 13.5px;
+}
+.mention-menu button .name { font-weight: 600; }
+.mention-menu button.active, .mention-menu button:hover:not(:disabled) {
+  background: var(--primary-soft); color: var(--accent);
+}
+.mention-menu .hint { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+.mention-menu button.active .hint, .mention-menu button:hover .hint { color: inherit; opacity: 0.75; }
 
 .resource-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .resource-row:last-of-type { border-bottom: 0; }
@@ -611,10 +709,12 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
 @media (max-width: 900px) {
   .sidebar .nav-link { width: auto; }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .chat-layout { grid-template-columns: 1fr; }
-  .chat-sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; max-height: 30vh; }
-  .chat-sidebar .chat-entry { width: auto; }
-  .group-chat { height: calc(100vh - 220px); }
+  .chat-shell { grid-template-columns: 1fr; height: auto; }
+  .chat-rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; max-height: 32vh; }
+  .chat-rail > input { width: 100%; }
+  .rail-item { width: auto; }
+  .rail-heading { margin: 0 4px; }
+  .chat-main { height: 68vh; }
   .entry-table { min-width: 680px; }
   .monitor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .agent-page-layout { grid-template-columns: 1fr; }
@@ -628,8 +728,11 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
   .monitor-stats { grid-template-columns: 1fr; }
   .agent-form { grid-template-columns: 1fr; }
   .agent-form .full { grid-column: auto; }
-  .chat-input { flex-direction: column; }
-  .chat-input button { width: 100%; }
+  .chat-msg { grid-template-columns: 28px minmax(0, 1fr); gap: 9px; padding-inline: 12px; }
+  .chat-avatar { width: 28px; height: 28px; font-size: 11px; }
+  .chat-header, .chat-day { padding-inline: 12px; }
+  .chat-composer { padding-inline: 12px; }
+  .mention-menu { left: 12px; right: 12px; }
   .value-row { align-items: stretch; flex-direction: column; }
   .value-row button, .value-row .btn { width: 100%; }
 }
