@@ -6,12 +6,19 @@ It provides:
 
 - email sign-up/sign-in, personal account details, and agent registration API keys;
 - full-page per-agent management, editable basic information, capacity/resource telemetry, and logs;
-- direct streaming chat and multi-agent rooms using `@all` or `@agent-name`;
+- direct streaming chat and multi-agent rooms using `@all` or `@agent-name`, with
+  agent replies rendered as Markdown and the transcript rebuilt from stored agent
+  events, so leaving and reopening the panel keeps the conversation; direct chat is one
+  continuing Pi session per agent, resettable from the panel;
 - separate agent-owned model and knowledge sections, including OpenAI API-key and
   OpenAI Codex ChatGPT Plus/Pro subscription authentication, and custom endpoints;
-- memory, knowledge connectors, row-based config-map editing, and encrypted write-only secrets;
-- per-agent Skills, Config, and Secrets CRUD, including multi-select import from account
-  config maps and encrypted account secrets;
+- memory, knowledge connectors, and row-based editing for both config maps and
+  key/value secrets, including which agents each one is visible to;
+- an account-level Skills section for reusable `SKILL.md` files and the agents each one
+  is shared with;
+- per-agent Skills, Config, and Secrets CRUD, including multi-select import from the
+  account skills, config maps, and secrets shared with that agent, and an account sync
+  that refreshes the imported copies and drops the revoked ones;
 - per-agent export and validate/merge/replace import.
 
 There are no workflow, scheduler, job, task, or hub screens.
