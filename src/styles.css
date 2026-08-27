@@ -930,6 +930,15 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
 }
 @keyframes cron-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .run-now.live::before { animation: none; } }
+.run-now.watching { background: var(--warn-bg); }
+
+/* A live tail of a run in flight. It replaces the history cards while it is open:
+   the history is what a finished run leaves behind, and this is what it looks like now. */
+.live-output {
+  border: 1px solid var(--warn-border); border-radius: var(--radius-sm);
+  background: var(--warn-bg); padding: 8px 10px; display: grid; gap: 6px;
+}
+.live-output .run-output { background: var(--surface); max-height: 300px; }
 .cron-task.paused { opacity: 0.72; }
 
 .cron-meta {

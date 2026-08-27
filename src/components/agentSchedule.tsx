@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { describeCron, filterSkills, fromLocalInput, relativeTime, toLocalInput } from "../lib/cron";
 
@@ -11,6 +11,7 @@ type CronTask = {
   // What the agent's cron lane is doing with this task at the moment it answered.
   running?: boolean; waiting?: boolean;
 };
+type Progress = { task_id: string; running: boolean; waiting: boolean; started_at: number | null; output: string; steps: { at: number; tool: string }[] };
 type Draft = { name: string; description: string; schedule: string; skills: string[]; starts_at: string; ends_at: string; enabled: boolean };
 
 const BLANK: Draft = { name: "", description: "", schedule: "0 2 * * *", skills: [], starts_at: "", ends_at: "", enabled: true };
@@ -46,6 +47,42 @@ function formatElapsed(ms: number) {
   if (ms < 1_000) return `${ms}ms`;
   if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`;
   return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1_000)}s`;
+}
+
+/**
+ * A live tail of a task that is running now.
+ *
+ * A scheduled run is silent — it reaches no chat surface — and records itself only in
+ * history, which lands when it is already over. This is the only way to see it working.
+ */
+function LiveOutput({ agentId, task }: { agentId: string; task: CronTask }) {
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const tail = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const poll = () => api.get<Progress>(`/agents/${agentId}/crontab/${task.id}/progress`)
+      .then((result) => { if (!cancelled) setProgress(result); })
+      .catch(() => undefined);
+    void poll();
+    const timer = setInterval(poll, 1_500);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [agentId, task.id]);
+  // Follow the output the way a log viewer does.
+  useEffect(() => { if (tail.current) tail.current.scrollTop = tail.current.scrollHeight; }, [progress?.output]);
+
+  const steps = progress?.steps ?? [];
+  return <div className="live-output">
+    <div className="spread">
+      <span className="muted small">
+        {task.waiting ? "Waiting for a slot in the agent's cron lane." : "Running now"}
+        {progress?.started_at ? ` · started ${formatTime(progress.started_at)}` : ""}
+      </span>
+      {steps.length > 0 && <span className="muted small">{steps.length} tool call{steps.length === 1 ? "" : "s"} · last {steps[steps.length - 1].tool}</span>}
+    </div>
+    {progress?.output
+      ? <pre className="run-output" ref={tail}>{progress.output}</pre>
+      : <div className="empty small">{task.waiting ? "Nothing yet — it has not started." : "Working. Nothing written back yet."}</div>}
+  </div>;
 }
 
 /** One recorded run. Only the newest success and the newest failure are ever kept. */
@@ -193,6 +230,7 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
   const [draft, setDraft] = useState<Draft>(BLANK);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [watching, setWatching] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const supported = Number((agent.capabilities?.agent_storage as { version?: number } | undefined)?.version ?? 0) >= 4;
 
@@ -248,7 +286,8 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
       const result = await api.post<{ started: boolean; queued: boolean }>(`/agents/${agent.agent_id}/crontab/${task.id}/run`);
       setNote(result.queued
         ? `“${task.name}” is queued — the agent's cron lane is busy. It starts as soon as a slot frees.`
-        : `“${task.name}” started. It runs silently; the result lands in its history.`);
+        : `“${task.name}” started.`);
+      setWatching(task.id);
       setError(null);
       await load();
     } catch (exception) { setError(exception); }
@@ -292,12 +331,18 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
             {task.enabled && task.next_run_at && <span className="muted small">{formatTime(task.next_run_at)}</span>}
           </div>
           <div className="row cron-actions">
-            <button
-              className={`sm run-now ${task.running || task.waiting ? "live" : ""}`}
-              onClick={() => runNow(task)}
-              disabled={busy || task.running || task.waiting}
-              title="Run this task immediately, whatever its schedule says"
-            >{task.running ? "Running…" : task.waiting ? "Queued…" : "▶ Run now"}</button>
+            {task.running || task.waiting
+              ? <button
+                  className={`sm run-now live ${watching === task.id ? "watching" : ""}`}
+                  onClick={() => setWatching(watching === task.id ? null : task.id)}
+                  title="Follow what this run is doing"
+                >{task.waiting ? "Queued" : "Running"} · {watching === task.id ? "hide" : "watch"}</button>
+              : <button
+                  className="sm run-now"
+                  onClick={() => runNow(task)}
+                  disabled={busy}
+                  title="Run this task immediately, whatever its schedule says"
+                >▶ Run now</button>}
             <button className="sm" onClick={() => edit(task)}>Edit</button>
             <button className="sm" onClick={() => act(api.put(`/agents/${agent.agent_id}/crontab/${task.id}`, { ...taskBody(task), enabled: !task.enabled }))} disabled={busy}>{task.enabled ? "Pause" : "Resume"}</button>
             <button className="sm danger" onClick={() => act(api.del(`/agents/${agent.agent_id}/crontab/${task.id}`))} disabled={busy}>Delete</button>
@@ -308,7 +353,9 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
           {(task.starts_at || task.ends_at) && <span className="muted">Window {formatTime(task.starts_at)} → {formatTime(task.ends_at)}</span>}
           {task.skills.length > 0 && <span className="skill-tags">{task.skills.map((skill) => <span className="chip" key={skill}>{skill}</span>)}</span>}
         </div>
-        <div className="run-cards"><RunCard label="Last success" run={task.last_success} /><RunCard label="Last failure" run={task.last_failure} /></div>
+        {(task.running || task.waiting) && watching === task.id
+          ? <LiveOutput agentId={agent.agent_id} task={task} />
+          : <div className="run-cards"><RunCard label="Last success" run={task.last_success} /><RunCard label="Last failure" run={task.last_failure} /></div>}
       </div>)}
       {!tasks.length && editing !== "new" && <div className="empty">No scheduled tasks yet.</div>}
     </div>
