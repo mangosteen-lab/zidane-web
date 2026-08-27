@@ -1,7 +1,7 @@
 import { Fragment, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
-import { AgentConfigs, AgentSkills } from "./components/agentStorage";
+import { AgentResources } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import { avatarTone, clockTime, dayLabel, initials, opensNewDay, sameBlock } from "./lib/chatFormat";
@@ -279,12 +279,12 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
 
 function AgentPage({ agentId, section, navigate }: { agentId: string; section: string; navigate: (route: string) => void }) {
   const [agent, setAgent] = useState<Agent | null>(null); const [error, setError] = useState<unknown>(null);
-  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["skills", "Skills"], ["config", "Config"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Migration"]];
+  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["resources", "Resources"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Migration"]];
   const active = sections.some(([key]) => key === section) ? section : "overview";
   useEffect(() => { const load = () => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError); load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, [agentId]);
   if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agents</button><ErrorBanner value={error} /></section>;
   if (!agent) return <section><div className="empty">Loading agent…</div></section>;
-  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "skills" ? <AgentSkills agent={agent} /> : active === "config" ? <AgentConfigs agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : active === "knowledge" ? <AgentKnowledge agent={agent} /> : <AgentTransfer agent={agent} />;
+  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : active === "knowledge" ? <AgentKnowledge agent={agent} /> : <AgentTransfer agent={agent} />;
   return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agents</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
 }
 
@@ -506,7 +506,7 @@ function AgentModels({ agent }: { agent: Agent }) {
   }
   return <div className="stack"><div className="section-head"><div><h2>LLM profiles</h2><p className="muted small">Choose the Pi provider and model used by {agent.name}.</p></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
     <div className="llm-wizard"><div className="wizard-step"><div className="step-title"><span>1</span><div><h3>Choose provider</h3><p className="muted small">Providers and capabilities come from this agent's Pi SDK.</p></div></div><div className="field"><label>LLM provider</label><select value={providerId} onChange={(event) => chooseProvider(event.target.value)}>{catalog.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} ({provider.id})</option>)}</select></div>{selectedProvider && !selectedProvider.reported && <div className="banner warn">This is a fallback catalog. Update and reconnect the agent before authenticating.</div>}</div>
-      <div className={`wizard-step ${!selectedProvider ? "locked" : ""}`}><div className="step-title"><span>2</span><div><h3>Sign in</h3><p className="muted small">Use one of the authentication methods supported by {selectedProvider?.name ?? "the provider"}.</p></div></div>{selectedProvider && <><div className="field"><label>Authentication method</label><select value={authMethod} onChange={(event) => { setAuthMethod(event.target.value as "api_key" | "oauth"); setFlow(null); }} disabled={!selectedProvider.auth.length}>{selectedProvider.auth.map((method) => <option key={method.type} value={method.type}>{method.type === "api_key" ? "API key" : method.subscription ? "Subscription OAuth" : "OAuth"} — {method.name}</option>)}</select></div>{authMethod === "api_key" && <div className="field"><label>Secret value holding the API key</label><select value={secretId} onChange={(event) => setSecretId(event.target.value)}><option value="">Select a secret value</option>{secretNames.map((key) => <option key={key} value={key}>{key}</option>)}</select>{!secretNames.length && <p className="muted small">Declare a secret value on a config map in Configuration, and make that map visible to this agent.</p>}</div>}<div className="row"><button className="primary" onClick={startAuthentication} disabled={!agent.online || !selectedProvider.reported || !selectedProvider.auth.length || (authMethod === "api_key" && !secretId)}>{connected ? "Sign in again" : "Start sign-in"}</button>{connected && <span className="badge COMPLETED">CONNECTED{selectedProvider.configuredAuthType ? ` · ${selectedProvider.configuredAuthType}` : ""}</span>}</div>{flow && <div className="auth-flow"><div className="spread"><b>Authentication</b><span className={`badge ${flow.status === "succeeded" ? "COMPLETED" : flow.status === "failed" ? "FAILED" : "RUNNING"}`}>{flow.status.toUpperCase().replace("_", " ")}</span></div>{flow.event?.type === "device_code" && <div className="device-code"><p>Open the provider sign-in page and enter this one-time code:</p><code>{flow.event.user_code}</code><a className="btn primary" href={flow.event.verification_uri} target="_blank" rel="noreferrer">Open sign-in page</a></div>}{flow.event?.type === "auth_url" && <div><p>{flow.event.instructions || "Complete sign-in in your browser."}</p><a className="btn primary" href={flow.event.url} target="_blank" rel="noreferrer">Open sign-in page</a></div>}{["info", "progress"].includes(String(flow.event?.type)) && <p>{flow.event?.message}</p>}{flow.prompt && <div className="auth-prompt"><p>{flow.prompt.message}</p>{flow.prompt.type === "select" ? <select value={promptValue || flow.prompt.options?.find((option) => option.id === "device_code")?.id || flow.prompt.options?.[0]?.id || ""} onChange={(event) => setPromptValue(event.target.value)}>{flow.prompt.options?.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : <input value={promptValue} placeholder={flow.prompt.placeholder || "Paste the authorization result"} onChange={(event) => setPromptValue(event.target.value)} />}<button onClick={answerPrompt} disabled={flow.prompt.type !== "select" && !promptValue}>Continue</button></div>}{flow.error && <div className="error-text">{flow.error}</div>}{!["succeeded", "failed", "cancelled"].includes(flow.status) && <button className="sm danger" onClick={() => api.del(`/agents/${agent.agent_id}/llm-auth/${flow.flow_id}`).then(() => setFlow({ ...flow, status: "cancelled" })).catch(setError)}>Cancel sign-in</button>}</div>}</>}</div>
+      <div className={`wizard-step ${!selectedProvider ? "locked" : ""}`}><div className="step-title"><span>2</span><div><h3>Sign in</h3><p className="muted small">Use one of the authentication methods supported by {selectedProvider?.name ?? "the provider"}.</p></div></div>{selectedProvider && <><div className="field"><label>Authentication method</label><select value={authMethod} onChange={(event) => { setAuthMethod(event.target.value as "api_key" | "oauth"); setFlow(null); }} disabled={!selectedProvider.auth.length}>{selectedProvider.auth.map((method) => <option key={method.type} value={method.type}>{method.type === "api_key" ? "API key" : method.subscription ? "Subscription OAuth" : "OAuth"} — {method.name}</option>)}</select></div>{authMethod === "api_key" && <div className="field"><label>Secret value holding the API key</label><select value={secretId} onChange={(event) => setSecretId(event.target.value)}><option value="">Select a secret value</option>{secretNames.map((key) => <option key={key} value={key}>{key}</option>)}</select>{!secretNames.length && <p className="muted small">Declare a secret value on a config map in Resources, and make that map visible to this agent.</p>}</div>}<div className="row"><button className="primary" onClick={startAuthentication} disabled={!agent.online || !selectedProvider.reported || !selectedProvider.auth.length || (authMethod === "api_key" && !secretId)}>{connected ? "Sign in again" : "Start sign-in"}</button>{connected && <span className="badge COMPLETED">CONNECTED{selectedProvider.configuredAuthType ? ` · ${selectedProvider.configuredAuthType}` : ""}</span>}</div>{flow && <div className="auth-flow"><div className="spread"><b>Authentication</b><span className={`badge ${flow.status === "succeeded" ? "COMPLETED" : flow.status === "failed" ? "FAILED" : "RUNNING"}`}>{flow.status.toUpperCase().replace("_", " ")}</span></div>{flow.event?.type === "device_code" && <div className="device-code"><p>Open the provider sign-in page and enter this one-time code:</p><code>{flow.event.user_code}</code><a className="btn primary" href={flow.event.verification_uri} target="_blank" rel="noreferrer">Open sign-in page</a></div>}{flow.event?.type === "auth_url" && <div><p>{flow.event.instructions || "Complete sign-in in your browser."}</p><a className="btn primary" href={flow.event.url} target="_blank" rel="noreferrer">Open sign-in page</a></div>}{["info", "progress"].includes(String(flow.event?.type)) && <p>{flow.event?.message}</p>}{flow.prompt && <div className="auth-prompt"><p>{flow.prompt.message}</p>{flow.prompt.type === "select" ? <select value={promptValue || flow.prompt.options?.find((option) => option.id === "device_code")?.id || flow.prompt.options?.[0]?.id || ""} onChange={(event) => setPromptValue(event.target.value)}>{flow.prompt.options?.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : <input value={promptValue} placeholder={flow.prompt.placeholder || "Paste the authorization result"} onChange={(event) => setPromptValue(event.target.value)} />}<button onClick={answerPrompt} disabled={flow.prompt.type !== "select" && !promptValue}>Continue</button></div>}{flow.error && <div className="error-text">{flow.error}</div>}{!["succeeded", "failed", "cancelled"].includes(flow.status) && <button className="sm danger" onClick={() => api.del(`/agents/${agent.agent_id}/llm-auth/${flow.flow_id}`).then(() => setFlow({ ...flow, status: "cancelled" })).catch(setError)}>Cancel sign-in</button>}</div>}</>}</div>
       <div className={`wizard-step ${!connected ? "locked" : ""}`}><div className="step-title"><span>3</span><div><h3>Choose model</h3><p className="muted small">Model selection unlocks after provider authentication succeeds.</p></div></div>{connected ? <><div className="agent-form"><div className="field full"><label>Profile name</label><input placeholder={`${selectedProvider?.name ?? "LLM"} profile`} value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} /></div><div className="field"><label>Model</label><select value={profile.model} onChange={(event) => setProfile({ ...profile, model: event.target.value })}>{availableModels.map((model) => <option key={model.id} value={model.id}>{model.name} ({model.id})</option>)}</select></div><div className="field"><label>Reasoning level</label><select value={profile.thinking_level} onChange={(event) => setProfile({ ...profile, thinking_level: event.target.value })}><option>off</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></div></div><details><summary>Advanced custom endpoint</summary><div className="row"><input placeholder="Custom base URL (optional)" value={profile.base_url} onChange={(event) => setProfile({ ...profile, base_url: event.target.value })} /><select value={profile.api} onChange={(event) => setProfile({ ...profile, api: event.target.value })}><option value="">Built-in provider</option><option>openai-responses</option><option>openai-completions</option><option>anthropic-messages</option><option>google-generative-ai</option></select></div></details><button className="primary" onClick={createProfile} disabled={!profile.name.trim() || !profile.model}>Save and use profile</button></> : <div className="empty compact">Complete provider sign-in to choose a model.</div>}</div></div>
     <div><h3>Saved profiles</h3>{profiles.map((item) => <div className="resource-row" key={item.profile_id}><div><b>{item.name}</b>{item.is_default && <span className="badge COMPLETED">ACTIVE</span>}<div className="muted">{item.provider} / {item.model} · {item.thinking_level}</div></div><div className="row"><button className="sm" disabled={item.is_default} onClick={() => api.put(`/agents/${agent.agent_id}/llm-profile/${item.profile_id}`, {}).then(load).catch(setError)}>Use</button><button className="sm danger" disabled={item.is_default} onClick={() => api.del(`/agents/${agent.agent_id}/llm-profiles/${item.profile_id}`).then(load).catch(setError)}>Delete</button></div></div>)}{!profiles.length && <div className="empty compact">No LLM profiles configured.</div>}</div>
   </div>;
@@ -586,7 +586,7 @@ function ConfigMapEditor({ initial, agents, done, cancel }: { initial?: ConfigMa
       done();
     } catch (exception) { setError(exception); }
   }
-  return <section><div className="page-head"><div><button className="sm" onClick={cancel}>← Configuration</button><h1>{initial ? `Edit ${initial.name}` : "New config map"}</h1><div className="sub">Ordinary values are stored and shown as-is. A secret value is stored encrypted, never shown again, and reaches an agent only over its own channel.</div></div><div className="row"><button className="primary" onClick={save}>{initial ? "Save changes" : "Create config map"}</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
+  return <section><div className="page-head"><div><button className="sm" onClick={cancel}>← Resources</button><h1>{initial ? `Edit ${initial.name}` : "New config map"}</h1><div className="sub">Ordinary values are stored and shown as-is. A secret value is stored encrypted, never shown again, and reaches an agent only over its own channel.</div></div><div className="row"><button className="primary" onClick={save}>{initial ? "Save changes" : "Create config map"}</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
     <div className="card editor-card">
       <div className="field"><label>Name</label><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="confluence" /><p className="muted small">Letters, digits, <code>_</code>, <code>.</code> and <code>-</code> &mdash; this is the file name in git and on the agent.</p></div>
       <div className="field"><label>Title</label><input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Confluence" /></div>
@@ -620,7 +620,11 @@ function SkillEditor({ initial, agents, done, cancel }: { initial?: AccountSkill
   </section>;
 }
 
-type SkillRepository = { url: string; provider: string; default_branch: string; token_configured: boolean; updated_at: number };
+type RepositorySync = { at: number; branch: string };
+type SkillRepository = {
+  url: string; provider: string; visibility: "public" | "private"; default_branch: string;
+  token_configured: boolean; last_export: RepositorySync | null; last_import: RepositorySync | null; updated_at: number;
+};
 type BranchList = { default_branch: string; branches: string[] };
 type PullCounts = { created: number; updated: number };
 type PullResult = { branch: string; counts: { skills: PullCounts; config_maps: PullCounts }; items: Array<{ kind: string; name: string; outcome: string; unset_secrets?: string[] }> };
@@ -636,87 +640,183 @@ function secretValueNames(maps: ConfigMap[], agentId: string): string[] {
   return [...names].sort();
 }
 
-function SkillRepositoryPanel({ reload }: { reload: () => void }) {
-  const [repository, setRepository] = useState<SkillRepository | null>(null);
-  const [url, setUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [branches, setBranches] = useState<BranchList | null>(null);
-  const [pushBranch, setPushBranch] = useState("");
-  const [pullBranch, setPullBranch] = useState("");
-  const [message, setMessage] = useState("");
-  const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const connected = Boolean(repository?.token_configured);
+type SyncOutcome = { kind: "push" | "pull"; skills: string; configs: string; branch: string; note?: string };
 
-  async function load() {
-    try {
-      const result = await api.get<SkillRepository>("/skill-repository");
-      setRepository(result); setUrl(result.url);
-    } catch (exception) { setError(exception); }
-  }
-  useEffect(() => { void load(); }, []);
+/** Inline so the CSP never has to allow an external asset. */
+function GitHubMark() {
+  return <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor">
+    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+  </svg>;
+}
 
-  async function run(work: () => Promise<string>) {
-    setBusy(true); setError(null); setNotice("");
-    try { setNotice(await work()); } catch (exception) { setError(exception); } finally { setBusy(false); }
-  }
-
-  const save = () => run(async () => {
-    // A null token keeps the stored one, so an existing repo can be re-pointed
-    // without re-entering the credential.
-    const body = { url, token: token.trim() ? token.trim() : (repository?.token_configured ? null : "") };
-    const saved = await api.put<SkillRepository>("/skill-repository", body);
-    setRepository(saved); setToken(""); setBranches(null);
-    return `Connected to ${saved.provider}.`;
-  });
-
-  const loadBranches = () => run(async () => {
-    const result = await api.get<BranchList>("/skill-repository/branches");
-    setBranches(result);
-    setPullBranch((current) => current || result.default_branch);
-    return `${result.branches.length} branch${result.branches.length === 1 ? "" : "es"} found.`;
-  });
-
-  const push = () => run(async () => {
-    const result = await api.post<{skills: number; config_maps: number; branch: string}>("/account/export", { branch: pushBranch.trim(), message: message.trim() || undefined });
-    setBranches(null);
-    return `Pushed ${result.skills} skill${result.skills === 1 ? "" : "s"} and ${result.config_maps} config map${result.config_maps === 1 ? "" : "s"} to ${result.branch}.`;
-  });
-
-  const pull = () => run(async () => {
-    const result = await api.post<PullResult>("/account/import", { branch: pullBranch });
-    reload();
-    const unset = result.items.flatMap((item) => item.unset_secrets ?? []);
-    return `Pulled ${pullBranch}: skills ${result.counts.skills.created} created / ${result.counts.skills.updated} updated,`
-      + ` config maps ${result.counts.config_maps.created} created / ${result.counts.config_maps.updated} updated.`
-      + (unset.length ? ` Secret values still to set: ${[...new Set(unset)].join(", ")}.` : "");
-  });
-
-  return <div className="card"><div className="section-head"><div><h2>Git repository</h2><p className="muted small">Export the account&rsquo;s skills and config maps to a branch, or pull a branch back in. The repository holds a <code>skills/</code> and a <code>config-maps/</code> folder.</p></div>{connected && <span className="badge COMPLETED">{repository?.provider.toUpperCase()}</span>}</div>
-    <ErrorBanner value={error} />
-    {notice && <div className="banner">{notice}</div>}
-    <div className="subcard"><h3>Connection</h3>
-      <div className="field"><label>Repository URL</label><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://github.com/owner/repo" /><p className="muted small">GitHub or GitLab, self-hosted included. The provider is inferred from the host.</p></div>
-      <div className="field"><label>Access token</label><input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={connected ? "Stored — leave blank to keep it" : "Needs repository read and write"} autoComplete="new-password" /></div>
-      <div className="row"><button className="primary" onClick={save} disabled={busy || !url.trim() || (!connected && !token.trim())}>Save connection</button>{connected && <button onClick={() => void api.del("/skill-repository").then(load).then(() => { setBranches(null); setNotice("Connection removed."); }).catch(setError)} className="danger">Disconnect</button>}</div>
-    </div>
-    <div className="subcard"><h3>Export</h3>
-      <p className="muted small">Commits every skill and config map onto a branch, created from the default branch if it does not exist yet. A secret value is exported by <b>name only</b> &mdash; its value stays here.</p>
-      <div className="field"><label>Branch to push</label><input value={pushBranch} onChange={(event) => setPushBranch(event.target.value)} placeholder="skills/2026-08-26" /></div>
-      <div className="field"><label>Commit message</label><input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Export Zidane account skills" /></div>
-      <button className="primary" onClick={push} disabled={busy || !connected || !pushBranch.trim()}>Push to branch</button>
-    </div>
-    <div className="subcard"><h3>Import</h3>
-      <p className="muted small">The branch wins for anything it contains. Items not in the branch are left untouched &mdash; nothing is deleted. A secret value the branch declares keeps whatever is stored here, or stays unset.</p>
-      <div className="row"><button onClick={loadBranches} disabled={busy || !connected}>Load branches</button>{branches && <select value={pullBranch} onChange={(event) => setPullBranch(event.target.value)}>{branches.branches.map((name) => <option key={name} value={name}>{name}{name === branches.default_branch ? " (default)" : ""}</option>)}</select>}</div>
-      <button className="primary" onClick={pull} disabled={busy || !connected || !pullBranch}>Pull from branch</button>
+/** A modal dialog; the backdrop and Escape both close it. */
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [onClose]);
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal-head"><h2>{title}</h2><button className="sm" onClick={onClose} aria-label="Close">✕</button></div>
+      <div className="modal-body">{children}</div>
     </div>
   </div>;
 }
 
+const TOKEN_HELP: Record<string, { href: string; steps: string }> = {
+  github: {
+    href: "https://github.com/settings/personal-access-tokens",
+    steps: "GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens. Give it access to this repository with Contents: Read and write.",
+  },
+  gitlab: {
+    href: "https://gitlab.com/-/user_settings/personal_access_tokens",
+    steps: "GitLab → Preferences → Access tokens. Create one with the api scope, or read_repository plus write_repository.",
+  },
+};
+
+/** Git integration: connection settings, then export and import, each on demand. */
+function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: number; reload: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [repository, setRepository] = useState<SkillRepository | null>(null);
+  const [url, setUrl] = useState("");
+  const [visibility, setVisibility] = useState<"public" | "private">("private");
+  const [token, setToken] = useState("");
+  const [branches, setBranches] = useState<BranchList | null>(null);
+  const [panel, setPanel] = useState<"" | "export" | "import">("");
+  const [pushBranch, setPushBranch] = useState("");
+  const [pullBranch, setPullBranch] = useState("");
+  const [message, setMessage] = useState("");
+  const [outcome, setOutcome] = useState<SyncOutcome | null>(null);
+  const [busy, setBusy] = useState<"" | "save" | "push" | "pull">("");
+  const [error, setError] = useState<unknown>(null);
+  const connected = Boolean(repository?.url) && (repository?.visibility === "public" || Boolean(repository?.token_configured));
+  const help = TOKEN_HELP[repository?.provider || (url.includes("gitlab") ? "gitlab" : "github")];
+
+  async function load() {
+    try {
+      const result = await api.get<SkillRepository>("/skill-repository");
+      setRepository(result); setUrl(result.url); setVisibility(result.visibility || "private");
+    } catch (exception) { setError(exception); }
+  }
+  useEffect(() => { void load(); }, []);
+  // The branch list steers both halves, so fetch it as soon as there is a connection.
+  useEffect(() => {
+    if (!open || !connected || branches) return;
+    api.get<BranchList>("/skill-repository/branches")
+      .then((result) => { setBranches(result); setPullBranch((current) => current || result.default_branch); })
+      // Surface the reason. Swallowing it here reads as "no branches found", which
+      // is indistinguishable from an empty repository and hides the real fault.
+      .catch((exception) => { setBranches({ default_branch: "", branches: [] }); setError(exception); });
+  }, [open, connected, branches]);
+
+  async function run(job: "save" | "push" | "pull", work: () => Promise<SyncOutcome | null>) {
+    setBusy(job); setError(null); setOutcome(null);
+    try { setOutcome(await work()); } catch (exception) { setError(exception); } finally { setBusy(""); }
+  }
+
+  const save = () => run("save", async () => {
+    // A null token keeps the stored one; an empty string on a public repo clears it.
+    const keep = repository?.token_configured && !token.trim();
+    const saved = await api.put<SkillRepository>("/skill-repository", { url, visibility, token: keep ? null : token.trim() });
+    setRepository(saved); setToken(""); setBranches(null);
+    return null;
+  });
+
+  const push = () => run("push", async () => {
+    const result = await api.post<{skills: number; config_maps: number; branch: string}>(
+      "/account/export", { branch: pushBranch.trim(), message: message.trim() || undefined });
+    setBranches(null); await load();
+    return {
+      kind: "push", branch: result.branch,
+      skills: `${result.skills} skill${result.skills === 1 ? "" : "s"}`,
+      configs: `${result.config_maps} config map${result.config_maps === 1 ? "" : "s"}`,
+    };
+  });
+
+  const pull = () => run("pull", async () => {
+    const result = await api.post<PullResult>("/account/import", { branch: pullBranch });
+    reload(); await load();
+    const unset = [...new Set(result.items.flatMap((item) => item.unset_secrets ?? []))];
+    const describe = (part: PullCounts) => `${part.created} added, ${part.updated} updated`;
+    return {
+      kind: "pull", branch: result.branch,
+      skills: describe(result.counts.skills),
+      configs: describe(result.counts.config_maps),
+      note: unset.length ? `Secret values still to set: ${unset.join(", ")}` : undefined,
+    };
+  });
+
+  const disconnect = () => {
+    if (!confirm("Disconnect this repository? The stored token is deleted; nothing in the repository changes.")) return;
+    api.del("/skill-repository")
+      .then(() => { setRepository(null); setUrl(""); setToken(""); setBranches(null); setPanel(""); setOutcome(null); })
+      .catch(setError);
+  };
+
+  const lastSync = (entry?: { at: number; branch: string } | null) =>
+    entry ? `${formatTime(entry.at)} · ${entry.branch}` : "never";
+
+  return <>
+    <button className="git-button" onClick={() => setOpen(true)}><GitHubMark />Git integration{connected && <span className="dot ONLINE" />}</button>
+    {open && <Modal title="Git integration" onClose={() => setOpen(false)}>
+      <ErrorBanner value={error} />
+      <p className="muted small">Keep this account&rsquo;s skills and config maps in a repository, so they can be reviewed and moved between deployments like code. The repository holds a <code>skills/</code> and a <code>config-maps/</code> folder.</p>
+
+      <div className="modal-section">
+        <h3>Repository</h3>
+        <div className="field"><label>URL</label><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://github.com/owner/repo" /><p className="muted small">GitHub or GitLab, self-hosted included. The provider is inferred from the host.</p></div>
+        <div className="field"><label>Visibility</label><select value={visibility} onChange={(event) => setVisibility(event.target.value as "public" | "private")}><option value="private">Private</option><option value="public">Public</option></select><p className="muted small">{visibility === "public" ? "Readable without a token. Exporting still writes to it, so a token is needed to push." : "A token is required to read or write."}</p></div>
+        <div className="field">
+          <label>Access token {visibility === "public" && <span className="muted">(only needed to export)</span>}</label>
+          <input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={repository?.token_configured ? "Stored — leave blank to keep it" : "Paste the token"} autoComplete="new-password" title={help.steps} />
+          <p className="muted small">{help.steps} <a href={help.href} target="_blank" rel="noreferrer">Open token settings</a>. Zidane stores it encrypted and never shows it again.</p>
+        </div>
+        <div className="row"><button className="primary" onClick={save} disabled={busy !== "" || !url.trim()}>{busy === "save" ? "Saving…" : "Save settings"}</button>{repository?.url && <button className="danger" onClick={disconnect}>Disconnect</button>}</div>
+      </div>
+
+      <div className="modal-section">
+        <h3>Status</h3>
+        <div className="kv-grid">
+          <span>Connection</span><span>{connected ? <span className="badge COMPLETED">CONNECTED</span> : <span className="badge OFFLINE">NOT CONNECTED</span>}{repository?.provider && <span className="muted small"> {repository.provider} · {repository.visibility}</span>}</span>
+          <span>Branches</span><span className="muted">{branches ? branches.branches.length || "none found" : connected ? "checking…" : "—"}</span>
+          <span>Last export</span><span className="muted">{lastSync(repository?.last_export)}</span>
+          <span>Last import</span><span className="muted">{lastSync(repository?.last_import)}</span>
+        </div>
+      </div>
+
+      <div className="row modal-actions">
+        <button className={panel === "import" ? "active" : ""} onClick={() => setPanel(panel === "import" ? "" : "import")} disabled={!connected}>↓ Import</button>
+        <button className={panel === "export" ? "active" : ""} onClick={() => setPanel(panel === "export" ? "" : "export")} disabled={!connected}>↑ Export</button>
+      </div>
+
+      {panel === "import" && <div className="modal-section">
+        <h3>Import from a branch</h3>
+        <p className="muted small">The branch wins for anything it holds. Nothing here is deleted, and a secret value keeps whatever is already stored.</p>
+        <div className="field"><label>Remote branch</label><select value={pullBranch} onChange={(event) => setPullBranch(event.target.value)} disabled={!branches?.branches.length}>{(branches?.branches ?? []).map((name) => <option key={name} value={name}>{name}{name === branches?.default_branch ? " (default)" : ""}</option>)}{!branches?.branches.length && <option value="">No branches found</option>}</select></div>
+        <button className="primary" onClick={pull} disabled={busy !== "" || !pullBranch}>{busy === "pull" ? "Syncing…" : "Sync from branch"}</button>
+      </div>}
+
+      {panel === "export" && <div className="modal-section">
+        <h3>Export to a branch</h3>
+        <p className="muted small">Commits {skills} skill{skills === 1 ? "" : "s"} and {maps} config map{maps === 1 ? "" : "s"}. A secret value goes by <b>name only</b> &mdash; its value stays here.</p>
+        <div className="field"><label>Git branch</label><input list="repo-branches" value={pushBranch} onChange={(event) => setPushBranch(event.target.value)} placeholder="new branch, or pick an existing one" /><datalist id="repo-branches">{(branches?.branches ?? []).map((name) => <option key={name} value={name} />)}</datalist><p className="muted small">Created from {branches?.default_branch || "the default branch"} if it does not exist yet.</p></div>
+        <div className="field"><label>Commit message <span className="muted">(optional)</span></label><input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Export Zidane account resources" /></div>
+        <button className="primary" onClick={push} disabled={busy !== "" || !pushBranch.trim() || (!skills && !maps)}>{busy === "push" ? "Exporting…" : "Export to branch"}</button>
+      </div>}
+
+      {outcome && <div className="banner ok repo-outcome">
+        <b>{outcome.kind === "push" ? "Exported to" : "Imported from"} {outcome.branch}</b>
+        <span>Skills: {outcome.skills}</span>
+        <span>Config maps: {outcome.configs}</span>
+        {outcome.note && <span className="warn-text">{outcome.note}</span>}
+      </div>}
+    </Modal>}
+  </>;
+}
+
 /** Skills and config maps in one place, with the shared git repository beneath them. */
-function Configuration() {
+function Resources() {
   const [skills, setSkills] = useState<AccountSkill[]>([]);
   const [maps, setMaps] = useState<ConfigMap[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -741,10 +841,9 @@ function Configuration() {
   function saved() { setEditingSkill(null); setEditingMap(null); void load(); }
   if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={saved} cancel={() => setEditingSkill(null)} />;
   if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={saved} cancel={() => setEditingMap(null)} />;
-  return <section><div className="page-head"><div><h1>Configuration</h1><div className="sub">The skills and config maps an agent can import. Editing one here does not change an imported copy until that agent syncs.</div></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
+  return <section><div className="page-head"><div><h1>Resources</h1><div className="sub">The skills and config maps an agent can import. Editing one here does not change an imported copy until that agent syncs.</div></div><div className="row"><SkillRepositoryPanel skills={skills.length} maps={maps.length} reload={load} /><button onClick={load}>Refresh</button></div></div><ErrorBanner value={error} />
     <div className="card"><div className="section-head"><div><h2>Skills</h2><p className="muted small">Account-level <code>SKILL.md</code> files.</p></div><button className="primary sm" onClick={() => setEditingSkill("new")}>+ New skill</button></div>{skills.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{skills.map((item) => <tr key={item.skill_id}><td><b>{item.name}</b></td><td>{item.size_bytes.toLocaleString()} bytes</td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => void beginEditSkill(item)}>Edit</button><button className="sm danger" onClick={() => void removeSkill(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No skills yet.</b><div>Create one to share a reusable capability across your agents.</div></div>}</div>
     <div className="card"><div className="section-head"><div><h2>Config maps</h2><p className="muted small">Values an agent applies to its environment. Secret values are stored encrypted and never displayed again.</p></div><button className="primary sm" onClick={() => setEditingMap("new")}>+ New config map</button></div>{maps.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Values</th><th>Secret values</th><th>Visible to</th><th /></tr></thead><tbody>{maps.map((item) => <tr key={item.config_map_id}><td><b>{item.title || item.name}</b>{item.title !== item.name && <div className="muted small mono">{item.name}</div>}</td><td>{Object.keys(item.normal_values).length ? <div className="key-pills">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">None</span>}</td><td>{item.secret_values.length ? <div className="key-pills">{item.secret_values.map((value) => <span className={`chip ${value.configured ? "" : "muted"}`} key={value.key}>{value.configured ? "🔒 " : "○ "}{value.key}</span>)}</div> : <span className="muted">None</span>}</td><td><VisibilityBadge item={item} /></td><td><div className="row actions"><button className="sm" onClick={() => setEditingMap(item)}>Edit</button><button className="sm danger" onClick={() => void removeMap(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No config maps yet.</b><div>Create one to share settings and credential names across your agents.</div></div>}</div>
-    <SkillRepositoryPanel reload={load} />
   </section>;
 }
 
@@ -785,9 +884,9 @@ function App() {
   function navigate(route: string) { setPage(route); location.hash = route; }
   if (!authenticated) return <Login ready={() => setAuthenticated(true)} />;
   const agentRoute = /^agents\/([^/]+)\/([^/]+)$/.exec(page);
-  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, state: <Configuration />, account: <Account /> };
+  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, state: <Resources />, account: <Account /> };
   const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} /> : pages[page] ?? pages.fleet;
-  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["state", "Configuration"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
+  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["state", "Resources"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);
