@@ -100,6 +100,7 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(BLANK);
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
   const [error, setError] = useState<unknown>(null);
   const supported = Number((agent.capabilities?.agent_storage as { version?: number } | undefined)?.version ?? 0) >= 4;
 
@@ -142,6 +143,18 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
     finally { setBusy(false); }
   }
 
+  /** A run submitted by hand may be waiting behind another; say so rather than look inert. */
+  async function runNow(task: CronTask) {
+    setBusy(true);
+    try {
+      const result = await api.post<{ started: boolean; queued: boolean }>(`/agents/${agent.agent_id}/crontab/${task.id}/run`);
+      setNote(result.queued ? `"${task.name}" is queued — the cron lane is busy.` : `"${task.name}" is running.`);
+      setError(null);
+      await load();
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
+
   function edit(task: CronTask) {
     setEditing(task.id);
     setDraft({
@@ -159,6 +172,7 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
       <button onClick={() => { setEditing("new"); setDraft(BLANK); }} disabled={editing === "new"}>New task</button>
     </div>
     <ErrorBanner value={error} />
+    {note && <div className="banner ok spread"><span>{note}</span><button className="sm link" onClick={() => setNote("")}>Dismiss</button></div>}
     {editing === "new" && <TaskForm draft={draft} setDraft={setDraft} skills={skills} saving={busy} onSave={save} onCancel={() => setEditing(null)} />}
     <div className="cron-list">{tasks.map((task) => editing === task.id
       ? <TaskForm key={task.id} draft={draft} setDraft={setDraft} skills={skills} saving={busy} onSave={save} onCancel={() => setEditing(null)} />
@@ -169,7 +183,7 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
             <div className="muted small">{task.description || "No description"}</div>
           </div>
           <div className="row">
-            <button className="sm" onClick={() => act(api.post(`/agents/${agent.agent_id}/crontab/${task.id}/run`))} disabled={busy}>Run now</button>
+            <button className="sm" onClick={() => runNow(task)} disabled={busy}>Run now</button>
             <button className="sm" onClick={() => edit(task)}>Edit</button>
             <button className="sm danger" onClick={() => act(api.del(`/agents/${agent.agent_id}/crontab/${task.id}`))} disabled={busy}>Delete</button>
           </div>
