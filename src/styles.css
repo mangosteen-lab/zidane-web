@@ -843,3 +843,21 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   .dot.working::after { animation: none; opacity: 0.5; }
 }
+
+/* Sub-sections on the Resources page: one page, three kinds. */
+.section-tabs { gap: 6px; margin-bottom: 16px; }
+.section-tab { gap: 8px; }
+.section-tab.active { color: var(--accent); border-color: var(--accent); background: var(--primary-soft); }
+.section-tab .count {
+  min-width: 20px; padding: 0 6px; border-radius: 999px;
+  background: var(--surface-2); color: var(--muted);
+  font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.section-tab.active .count { background: var(--surface); color: inherit; }
+
+.markdown-preview { background: var(--surface-2); max-height: 60vh; overflow-y: auto; }
+.chip-remove {
+  height: auto; padding: 0 0 0 4px; border: 0; background: none; box-shadow: none;
+  color: var(--muted); font-size: 10px;
+}
+.chip-remove:hover:not(:disabled) { color: var(--fail); background: none; }

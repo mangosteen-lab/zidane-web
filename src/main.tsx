@@ -40,14 +40,14 @@ type LLMAuthFlow = {
   status: string; configured: boolean; source?: string; error?: string;
   event?: Record<string, any>; prompt?: LLMAuthPrompt;
 };
-type Knowledge = {
-  source_id: string; name: string; kind: string; url: string; status: string;
-  document_count: number; agent_id?: string; last_sync?: number; last_error?: string;
-};
 type AccountSkill = Scope & { skill_id: string; name: string; size_bytes: number; updated_at: number };
 type AccountSkillDetail = AccountSkill & { content: string };
 type Room = { room_id: string; name: string; is_default: boolean };
 type Thread = { thread_id: string; agent_id: string | null; room_id: string | null; parent_message_id: string; title: string; status: "live" | "compacted"; reply_count?: number; last_activity: number; created: number };
+type Article = {
+  knowledge_id: string; parent_id: string | null; name: string; description: string;
+  tags: string[]; content: string; assets: string[];
+} & Scope & { updated_at: number };
 type Message = { message_id: string; author_type: string; author_id: string; text: string; created: number; thread?: Thread | null };
 type Memory = { id: string; text: string; tags: string[]; sensitivity: string; expires_at?: number };
 type AgentKey = { key_id: string; name: string; prefix: string; created_at: number; revoked: boolean };
@@ -341,12 +341,12 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
 
 function AgentPage({ agentId, section, navigate }: { agentId: string; section: string; navigate: (route: string) => void }) {
   const [agent, setAgent] = useState<Agent | null>(null); const [error, setError] = useState<unknown>(null);
-  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["resources", "Resources"], ["memory", "Memory"], ["models", "Models"], ["knowledge", "Knowledge"], ["transfer", "Migration"]];
+  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["resources", "Resources"], ["memory", "Memory"], ["models", "Models"], ["transfer", "Migration"]];
   const active = sections.some(([key]) => key === section) ? section : "overview";
   useEffect(() => { const load = () => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError); load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, [agentId]);
   if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agents</button><ErrorBanner value={error} /></section>;
   if (!agent) return <section><div className="empty">Loading agent…</div></section>;
-  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : active === "knowledge" ? <AgentKnowledge agent={agent} /> : <AgentTransfer agent={agent} />;
+  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : <AgentTransfer agent={agent} />;
   return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agents</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
 }
 
@@ -594,16 +594,6 @@ function AgentModels({ agent }: { agent: Agent }) {
   </div>;
 }
 
-function AgentKnowledge({ agent }: { agent: Agent }) {
-  const [sources, setSources] = useState<Knowledge[]>([]); const [secretNames, setSecretNames] = useState<string[]>([]); const [error, setError] = useState<unknown>(null);
-  const [source, setSource] = useState({ name: "", kind: "github", url: "", secret_value: "", refresh_minutes: 60 });
-
-  async function load() { try { const [sourceResult, secretResult] = await Promise.all([api.get<{items: Knowledge[]}>(`/agents/${agent.agent_id}/knowledge-sources`), api.get<{items: ConfigMap[]}>("/config-maps")]); setSources(sourceResult.items); setSecretNames(secretValueNames(secretResult.items, agent.agent_id)); } catch (exception) { setError(exception); } }
-  useEffect(() => { void load(); }, [agent.agent_id]);
-  async function createSource() { try { await api.post(`/agents/${agent.agent_id}/knowledge-sources`, { ...source, secret_value: source.secret_value || null, config: {} }); setSource({ name: "", kind: "github", url: "", secret_value: "", refresh_minutes: 60 }); await load(); } catch (exception) { setError(exception); } }
-  return <div className="stack"><div className="section-head"><div><h2>Knowledge sources</h2><p className="muted small">Sources indexed locally and used only by {agent.name}.</p></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} /><div>{sources.map((item) => <div className="resource-row" key={item.source_id}><div><b>{item.name}</b> <span className={`badge ${item.status === "ready" ? "COMPLETED" : item.status === "error" ? "FAILED" : "QUEUED"}`}>{item.status}</span><div className="muted">{item.kind} · {item.document_count} documents{item.last_sync ? ` · synced ${formatTime(item.last_sync)}` : ""}</div>{item.last_error && <div className="error-text">{item.last_error}</div>}</div><div className="row"><button className="sm" onClick={() => api.post(`/agents/${agent.agent_id}/knowledge-sources/${item.source_id}/sync`).then(load).catch(setError)}>Sync</button><button className="sm danger" onClick={() => api.del(`/agents/${agent.agent_id}/knowledge-sources/${item.source_id}`).then(load).catch(setError)}>Delete</button></div></div>)}{!sources.length && <div className="empty compact">No knowledge sources configured.</div>}</div><div className="subcard"><h3>New source</h3><input placeholder="Name" value={source.name} onChange={(event) => setSource({ ...source, name: event.target.value })} /><div className="row"><select value={source.kind} onChange={(event) => setSource({ ...source, kind: event.target.value })}><option>github</option><option>notion</option><option>confluence</option><option>http</option></select><input type="number" min={5} value={source.refresh_minutes} onChange={(event) => setSource({ ...source, refresh_minutes: Number(event.target.value) })} /></div><input placeholder="Source URL" value={source.url} onChange={(event) => setSource({ ...source, url: event.target.value })} /><select value={source.secret_value} onChange={(event) => setSource({ ...source, secret_value: event.target.value })}><option value="">Public / no credential</option>{secretNames.map((key) => <option value={key} key={key}>{key}</option>)}</select><button onClick={createSource} disabled={!source.name || !source.url}>Create source</button></div></div>;
-}
-
 function AgentTransfer({ agent }: { agent: Agent }) {
   const [exportId, setExportId] = useState("");
   const [importMode, setImportMode] = useState("validate");
@@ -682,6 +672,85 @@ function ConfigMapEditor({ initial, agents, done, cancel }: { initial?: ConfigMa
   </section>;
 }
 
+/** One article: its frontmatter fields, its markdown, and the images it references. */
+function KnowledgeEditor({ initial, articles, agents, done, cancel }: { initial?: Article; articles: Article[]; agents: Agent[]; done: () => void; cancel: () => void }) {
+  const [name, setName] = useState(initial?.name ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [tags, setTags] = useState((initial?.tags ?? []).join(", "));
+  const [content, setContent] = useState(initial?.content ?? "");
+  const [parent, setParent] = useState(initial?.parent_id ?? "");
+  const [assets, setAssets] = useState<string[]>(initial?.assets ?? []);
+  const [scope, setScope] = useState<Scope>(initial ? { visibility: initial.visibility, agent_ids: initial.agent_ids } : DEFAULT_SCOPE);
+  const [preview, setPreview] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  // An article cannot be filed under itself or anything beneath it.
+  const descendants = useMemo(() => {
+    if (!initial) return new Set<string>();
+    const found = new Set<string>([initial.knowledge_id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const item of articles) {
+        if (item.parent_id && found.has(item.parent_id) && !found.has(item.knowledge_id)) {
+          found.add(item.knowledge_id); grew = true;
+        }
+      }
+    }
+    return found;
+  }, [initial, articles]);
+
+  async function save() {
+    setError(null);
+    if (!name.trim()) { setError(new Error("Name is required.")); return; }
+    const body = {
+      name: name.trim(), description: description.trim(),
+      tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean),
+      content, parent_id: parent || null, ...scope,
+    };
+    try {
+      if (initial) await api.put(`/knowledge/${initial.knowledge_id}`, body);
+      else await api.post("/knowledge", body);
+      done();
+    } catch (exception) { setError(exception); }
+  }
+
+  async function upload(file?: File) {
+    if (!file || !initial) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer()); let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 32_768) binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+      await api.put(`/knowledge/${initial.knowledge_id}/assets/${file.name}`, { name: file.name, data: btoa(binary), content_type: file.type || "application/octet-stream" });
+      setAssets((current) => [...new Set([...current, file.name])].sort());
+    } catch (exception) { setError(exception); }
+  }
+
+  async function removeAsset(asset: string) {
+    if (!initial) return;
+    try {
+      await api.del(`/knowledge/${initial.knowledge_id}/assets/${asset}`);
+      setAssets((current) => current.filter((item) => item !== asset));
+    } catch (exception) { setError(exception); }
+  }
+
+  return <section><div className="page-head"><div><button className="sm" onClick={cancel}>← Resources</button><h1>{initial ? `Edit ${initial.name}` : "New article"}</h1><div className="sub">Markdown with frontmatter, exactly as it is stored in git. Images live beside the article and are referenced by name.</div></div><div className="row"><button className="primary" onClick={save}>{initial ? "Save changes" : "Create article"}</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} />
+    <div className="card editor-card">
+      <div className="field"><label>Name</label><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="How To Configure NFS Server on CentOS 7" /></div>
+      <div className="field"><label>Description</label><textarea rows={2} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What this article covers" /></div>
+      <div className="row">
+        <div className="field"><label>Tags</label><input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="CentOS, NFS, Linux" /></div>
+        <div className="field"><label>Filed under</label><select value={parent} onChange={(event) => setParent(event.target.value)}><option value="">Top level</option>{articles.filter((item) => !descendants.has(item.knowledge_id)).map((item) => <option key={item.knowledge_id} value={item.knowledge_id}>{item.name}</option>)}</select></div>
+      </div>
+      <VisibilityPicker agents={agents} scope={scope} setScope={setScope} />
+      <div className="section-head"><div><h2>Content</h2><p className="muted small">Markdown. Reference an image as <code>![alt](image.png)</code>.</p></div><button className="sm" onClick={() => setPreview(!preview)}>{preview ? "Edit" : "Preview"}</button></div>
+      {preview ? <div className="card markdown-preview"><Markdown text={content} /></div>
+        : <textarea className="mono" rows={18} value={content} onChange={(event) => setContent(event.target.value)} placeholder="### Server&#10;&#10;Install nfs-utils." />}
+      <div className="section-head"><div><h2>Images</h2><p className="muted small">{initial ? "Stored with the article and exported to git beside it." : "Save the article first, then add images."}</p></div>{initial && <label className="btn sm">Add image<input className="hidden" type="file" accept="image/*" onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = ""; }} /></label>}</div>
+      {assets.length ? <div className="key-pills">{assets.map((asset) => <span className="chip" key={asset}>{asset} <button className="chip-remove" onClick={() => void removeAsset(asset)} aria-label={`Remove ${asset}`}>✕</button></span>)}</div> : <p className="muted small">No images.</p>}
+    </div>
+  </section>;
+}
+
 function SkillEditor({ initial, agents, done, cancel }: { initial?: AccountSkillDetail; agents: Agent[]; done: () => void; cancel: () => void }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [content, setContent] = useState(initial?.content ?? "---\nname: new-skill\ndescription: Describe when this skill should be used.\n---\n\n# New skill\n\nAdd the skill instructions here.\n");
@@ -709,7 +778,7 @@ type SkillRepository = {
 };
 type BranchList = { default_branch: string; branches: string[] };
 type PullCounts = { created: number; updated: number };
-type PullResult = { branch: string; counts: { skills: PullCounts; config_maps: PullCounts }; items: Array<{ kind: string; name: string; outcome: string; unset_secrets?: string[] }> };
+type PullResult = { branch: string; counts: { skills: PullCounts; config_maps: PullCounts; knowledge: PullCounts }; items: Array<{ kind: string; name: string; outcome: string; unset_secrets?: string[] }> };
 
 /** Push account skills to a branch of a GitHub/GitLab repo, and pull them back. */
 /** Every secret value name declared by a config map this agent can see. */
@@ -722,7 +791,7 @@ function secretValueNames(maps: ConfigMap[], agentId: string): string[] {
   return [...names].sort();
 }
 
-type SyncOutcome = { kind: "push" | "pull"; skills: string; configs: string; branch: string; note?: string };
+type SyncOutcome = { kind: "push" | "pull"; skills: string; configs: string; knowledge: string; branch: string; note?: string };
 
 /** Inline so the CSP never has to allow an external asset. */
 function GitHubMark() {
@@ -758,7 +827,7 @@ const TOKEN_HELP: Record<string, { href: string; steps: string }> = {
 };
 
 /** Git integration: connection settings, then export and import, each on demand. */
-function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: number; reload: () => void }) {
+function SkillRepositoryPanel({ skills, maps, articles, reload }: { skills: number; maps: number; articles: number; reload: () => void }) {
   const [open, setOpen] = useState(false);
   const [repository, setRepository] = useState<SkillRepository | null>(null);
   const [url, setUrl] = useState("");
@@ -806,13 +875,14 @@ function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: 
   });
 
   const push = () => run("push", async () => {
-    const result = await api.post<{skills: number; config_maps: number; branch: string}>(
+    const result = await api.post<{skills: number; config_maps: number; knowledge: number; branch: string}>(
       "/account/export", { branch: pushBranch.trim(), message: message.trim() || undefined });
     setBranches(null); await load();
     return {
       kind: "push", branch: result.branch,
       skills: `${result.skills} skill${result.skills === 1 ? "" : "s"}`,
       configs: `${result.config_maps} config map${result.config_maps === 1 ? "" : "s"}`,
+      knowledge: `${result.knowledge} article${result.knowledge === 1 ? "" : "s"}`,
     };
   });
 
@@ -825,6 +895,7 @@ function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: 
       kind: "pull", branch: result.branch,
       skills: describe(result.counts.skills),
       configs: describe(result.counts.config_maps),
+      knowledge: describe(result.counts.knowledge),
       note: unset.length ? `Secret values still to set: ${unset.join(", ")}` : undefined,
     };
   });
@@ -843,7 +914,7 @@ function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: 
     <button className="git-button" onClick={() => setOpen(true)}><GitHubMark />Git integration{connected && <span className="dot ONLINE" />}</button>
     {open && <Modal title="Git integration" onClose={() => setOpen(false)}>
       <ErrorBanner value={error} />
-      <p className="muted small">Keep this account&rsquo;s skills and config maps in a repository, so they can be reviewed and moved between deployments like code. The repository holds a <code>skills/</code> and a <code>config-maps/</code> folder.</p>
+      <p className="muted small">Keep this account&rsquo;s skills and config maps in a repository, so they can be reviewed and moved between deployments like code. The repository holds a <code>skills/</code>, <code>config-maps/</code> and <code>knowledge/</code> folder.</p>
 
       <div className="modal-section">
         <h3>Repository</h3>
@@ -881,16 +952,17 @@ function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: 
 
       {panel === "export" && <div className="modal-section">
         <h3>Export to a branch</h3>
-        <p className="muted small">Commits {skills} skill{skills === 1 ? "" : "s"} and {maps} config map{maps === 1 ? "" : "s"}. A secret value goes by <b>name only</b> &mdash; its value stays here.</p>
+        <p className="muted small">Commits {skills} skill{skills === 1 ? "" : "s"}, {maps} config map{maps === 1 ? "" : "s"} and {articles} article{articles === 1 ? "" : "s"}. A secret value goes by <b>name only</b> &mdash; its value stays here.</p>
         <div className="field"><label>Git branch</label><input list="repo-branches" value={pushBranch} onChange={(event) => setPushBranch(event.target.value)} placeholder="new branch, or pick an existing one" /><datalist id="repo-branches">{(branches?.branches ?? []).map((name) => <option key={name} value={name} />)}</datalist><p className="muted small">Created from {branches?.default_branch || "the default branch"} if it does not exist yet.</p></div>
         <div className="field"><label>Commit message <span className="muted">(optional)</span></label><input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Export Zidane account resources" /></div>
-        <button className="primary" onClick={push} disabled={busy !== "" || !pushBranch.trim() || (!skills && !maps)}>{busy === "push" ? "Exporting…" : "Export to branch"}</button>
+        <button className="primary" onClick={push} disabled={busy !== "" || !pushBranch.trim() || (!skills && !maps && !articles)}>{busy === "push" ? "Exporting…" : "Export to branch"}</button>
       </div>}
 
       {outcome && <div className="banner ok repo-outcome">
         <b>{outcome.kind === "push" ? "Exported to" : "Imported from"} {outcome.branch}</b>
         <span>Skills: {outcome.skills}</span>
         <span>Config maps: {outcome.configs}</span>
+      <span>Knowledge: {outcome.knowledge}</span>
         {outcome.note && <span className="warn-text">{outcome.note}</span>}
       </div>}
     </Modal>}
@@ -898,34 +970,69 @@ function SkillRepositoryPanel({ skills, maps, reload }: { skills: number; maps: 
 }
 
 /** Skills and config maps in one place, with the shared git repository beneath them. */
+/** The knowledge tree, indented by parent. */
+function KnowledgeRows({ articles, parent, depth, edit, remove }: { articles: Article[]; parent: string | null; depth: number; edit: (item: Article) => void; remove: (item: Article) => void }) {
+  const children = articles.filter((item) => (item.parent_id ?? null) === parent);
+  return <>{children.map((item) => <Fragment key={item.knowledge_id}>
+    <tr>
+      <td><span style={{ paddingLeft: `${depth * 18}px` }}><b>{item.name}</b></span>{item.description && <div className="muted small" style={{ paddingLeft: `${depth * 18}px` }}>{item.description}</div>}</td>
+      <td>{item.tags.length ? <div className="key-pills">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div> : <span className="muted">—</span>}</td>
+      <td>{item.assets.length || <span className="muted">—</span>}</td>
+      <td><VisibilityBadge item={item} /></td>
+      <td><div className="row actions"><button className="sm" onClick={() => edit(item)}>Edit</button><button className="sm danger" onClick={() => remove(item)}>Delete</button></div></td>
+    </tr>
+    <KnowledgeRows articles={articles} parent={item.knowledge_id} depth={depth + 1} edit={edit} remove={remove} />
+  </Fragment>)}</>;
+}
+
 function Resources() {
+  const [section, setSection] = useState<"skills" | "config" | "knowledge">("skills");
   const [skills, setSkills] = useState<AccountSkill[]>([]);
   const [maps, setMaps] = useState<ConfigMap[]>([]);
+  const [articles, setArticles] = useState<Article[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [editingSkill, setEditingSkill] = useState<AccountSkillDetail | "new" | null>(null);
   const [editingMap, setEditingMap] = useState<ConfigMap | "new" | null>(null);
+  const [editingArticle, setEditingArticle] = useState<Article | "new" | null>(null);
   const [error, setError] = useState<unknown>(null);
   async function load() {
     try {
       setError(null);
-      const [skillResult, mapResult, agentResult] = await Promise.all([
+      const [skillResult, mapResult, knowledgeResult, agentResult] = await Promise.all([
         api.get<{items: AccountSkill[]}>("/skills"),
         api.get<{items: ConfigMap[]}>("/config-maps"),
+        api.get<{items: Article[]}>("/knowledge"),
         api.get<{items: Agent[]}>("/agents"),
       ]);
-      setSkills(skillResult.items); setMaps(mapResult.items); setAgents(agentResult.items);
+      setSkills(skillResult.items); setMaps(mapResult.items);
+      setArticles(knowledgeResult.items); setAgents(agentResult.items);
     } catch (exception) { setError(exception); }
   }
   useEffect(() => { void load(); }, []);
   async function beginEditSkill(item: AccountSkill) { try { setError(null); setEditingSkill(await api.get<AccountSkillDetail>(`/skills/${item.skill_id}`)); } catch (exception) { setError(exception); } }
+  // The listing omits content and assets to stay cheap; the editor needs both.
+  async function beginEditArticle(item: Article) { try { setError(null); setEditingArticle(await api.get<Article>(`/knowledge/${item.knowledge_id}`)); } catch (exception) { setError(exception); } }
   async function removeSkill(item: AccountSkill) { if (!confirm(`Delete skill “${item.name}”? Copies already imported by agents are not removed.`)) return; try { await api.del(`/skills/${item.skill_id}`); await load(); } catch (exception) { setError(exception); } }
   async function removeMap(item: ConfigMap) { if (!confirm(`Delete config map “${item.name}”? This cannot be undone.`)) return; try { await api.del(`/config-maps/${item.config_map_id}`); await load(); } catch (exception) { setError(exception); } }
-  function saved() { setEditingSkill(null); setEditingMap(null); void load(); }
+  async function removeArticle(item: Article) {
+    const nested = articles.some((other) => other.parent_id === item.knowledge_id);
+    if (!confirm(`Delete “${item.name}”?${nested ? " Everything filed under it goes too." : ""}`)) return;
+    try { await api.del(`/knowledge/${item.knowledge_id}`); await load(); } catch (exception) { setError(exception); }
+  }
+  function saved() { setEditingSkill(null); setEditingMap(null); setEditingArticle(null); void load(); }
   if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={saved} cancel={() => setEditingSkill(null)} />;
   if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={saved} cancel={() => setEditingMap(null)} />;
-  return <section><div className="page-head"><div><h1>Resources</h1><div className="sub">The skills and config maps an agent can import. Editing one here does not change an imported copy until that agent syncs.</div></div><div className="row"><SkillRepositoryPanel skills={skills.length} maps={maps.length} reload={load} /><button onClick={load}>Refresh</button></div></div><ErrorBanner value={error} />
-    <div className="card"><div className="section-head"><div><h2>Skills</h2><p className="muted small">Account-level <code>SKILL.md</code> files.</p></div><button className="primary sm" onClick={() => setEditingSkill("new")}>+ New skill</button></div>{skills.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{skills.map((item) => <tr key={item.skill_id}><td><b>{item.name}</b></td><td>{item.size_bytes.toLocaleString()} bytes</td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => void beginEditSkill(item)}>Edit</button><button className="sm danger" onClick={() => void removeSkill(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No skills yet.</b><div>Create one to share a reusable capability across your agents.</div></div>}</div>
-    <div className="card"><div className="section-head"><div><h2>Config maps</h2><p className="muted small">Values an agent applies to its environment. Secret values are stored encrypted and never displayed again.</p></div><button className="primary sm" onClick={() => setEditingMap("new")}>+ New config map</button></div>{maps.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Values</th><th>Secret values</th><th>Visible to</th><th /></tr></thead><tbody>{maps.map((item) => <tr key={item.config_map_id}><td><b>{item.title || item.name}</b>{item.title !== item.name && <div className="muted small mono">{item.name}</div>}</td><td>{Object.keys(item.normal_values).length ? <div className="key-pills">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">None</span>}</td><td>{item.secret_values.length ? <div className="key-pills">{item.secret_values.map((value) => <span className={`chip ${value.configured ? "" : "muted"}`} key={value.key}>{value.configured ? "🔒 " : "○ "}{value.key}</span>)}</div> : <span className="muted">None</span>}</td><td><VisibilityBadge item={item} /></td><td><div className="row actions"><button className="sm" onClick={() => setEditingMap(item)}>Edit</button><button className="sm danger" onClick={() => void removeMap(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No config maps yet.</b><div>Create one to share settings and credential names across your agents.</div></div>}</div>
+  if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={saved} cancel={() => setEditingArticle(null)} />;
+
+  const sections = [["skills", "Skills", skills.length], ["config", "Config maps", maps.length], ["knowledge", "Knowledge", articles.length]] as const;
+  return <section><div className="page-head"><div><h1>Resources</h1><div className="sub">The skills, configuration, and knowledge an agent can import. Editing one here does not change an imported copy until that agent syncs.</div></div><div className="row"><SkillRepositoryPanel skills={skills.length} maps={maps.length} articles={articles.length} reload={load} /><button onClick={load}>Refresh</button></div></div><ErrorBanner value={error} />
+    <div className="row section-tabs">{sections.map(([key, label, count]) => <button key={key} className={`section-tab ${section === key ? "active" : ""}`} onClick={() => setSection(key)}>{label}<span className="count">{count}</span></button>)}</div>
+
+    {section === "skills" && <div className="card"><div className="section-head"><div><h2>Skills</h2><p className="muted small">Account-level <code>SKILL.md</code> files.</p></div><button className="primary sm" onClick={() => setEditingSkill("new")}>+ New skill</button></div>{skills.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{skills.map((item) => <tr key={item.skill_id}><td><b>{item.name}</b></td><td>{item.size_bytes.toLocaleString()} bytes</td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => void beginEditSkill(item)}>Edit</button><button className="sm danger" onClick={() => void removeSkill(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No skills yet.</b><div>Create one to share a reusable capability across your agents.</div></div>}</div>}
+
+    {section === "config" && <div className="card"><div className="section-head"><div><h2>Config maps</h2><p className="muted small">Values an agent applies to its environment. Secret values are stored encrypted and never displayed again.</p></div><button className="primary sm" onClick={() => setEditingMap("new")}>+ New config map</button></div>{maps.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Values</th><th>Secret values</th><th>Visible to</th><th /></tr></thead><tbody>{maps.map((item) => <tr key={item.config_map_id}><td><b>{item.title || item.name}</b>{item.title !== item.name && <div className="muted small mono">{item.name}</div>}</td><td>{Object.keys(item.normal_values).length ? <div className="key-pills">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">None</span>}</td><td>{item.secret_values.length ? <div className="key-pills">{item.secret_values.map((value) => <span className={`chip ${value.configured ? "" : "muted"}`} key={value.key}>{value.configured ? "🔒 " : "○ "}{value.key}</span>)}</div> : <span className="muted">None</span>}</td><td><VisibilityBadge item={item} /></td><td><div className="row actions"><button className="sm" onClick={() => setEditingMap(item)}>Edit</button><button className="sm danger" onClick={() => void removeMap(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No config maps yet.</b><div>Create one to share settings and credential names across your agents.</div></div>}</div>}
+
+    {section === "knowledge" && <div className="card"><div className="section-head"><div><h2>Knowledge</h2><p className="muted small">Markdown articles an agent can search. An article can be filed under another, and carries its own images.</p></div><button className="primary sm" onClick={() => setEditingArticle("new")}>+ New article</button></div>{articles.length ? <div className="table-wrap"><table><thead><tr><th>Article</th><th>Tags</th><th>Images</th><th>Visible to</th><th /></tr></thead><tbody><KnowledgeRows articles={articles} parent={null} depth={0} edit={(item) => void beginEditArticle(item)} remove={(item) => void removeArticle(item)} /></tbody></table></div> : <div className="empty"><b>No knowledge yet.</b><div>Write an article, or pull a branch that already has some.</div></div>}</div>}
   </section>;
 }
 
