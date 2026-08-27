@@ -861,3 +861,40 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
   color: var(--muted); font-size: 10px;
 }
 .chip-remove:hover:not(:disabled) { color: var(--fail); background: none; }
+
+/* ------------------------------------------------- resource usage
+ *
+ * A bar earns attention only when it should: green until it matters, amber, then
+ * red. The number stays legible on its own, so the colour is reinforcement rather
+ * than the only signal.
+ */
+.usage { display: grid; grid-template-columns: 42px minmax(60px, 1fr) 42px auto; align-items: center; gap: 10px; }
+.usage + .usage { margin-top: 8px; }
+.usage.compact { grid-template-columns: 34px minmax(48px, 1fr) 36px; gap: 6px; font-size: 12px; }
+.usage.compact + .usage.compact { margin-top: 4px; }
+.usage-label {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--muted);
+}
+.usage-track { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.usage-fill { display: block; height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+.usage-fill.ok { background: var(--ok); }
+.usage-fill.warn { background: var(--warn); }
+.usage-fill.critical { background: var(--fail); }
+.usage-value { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+.usage-detail { font-size: 12px; white-space: nowrap; }
+.usage-stack { min-width: 168px; }
+.usage-card { display: grid; gap: 10px; }
+
+.fleet-table td { vertical-align: top; }
+.sessions { display: grid; gap: 5px; min-width: 80px; }
+
+/* The model reads as one token: who serves it, and which one. */
+.model-chip {
+  display: inline-flex; align-items: center; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-size: 12px; font-family: var(--mono); white-space: nowrap;
+}
+.model-provider { padding: 2px 6px; background: var(--surface-2); color: var(--muted); }
+.model-name { padding: 2px 7px; font-weight: 600; }
+.stat-model { font-size: 14px; }

@@ -61,6 +61,42 @@ function formatTime(value?: number) {
   return value ? new Date(value * (value < 10_000_000_000 ? 1000 : 1)).toLocaleString() : "—";
 }
 
+function formatDuration(seconds?: number) {
+  if (!seconds || seconds < 0) return "—";
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+type Usage = { label: string; used?: number; total?: number; percent?: number };
+
+/** A labelled bar. Colour is the only thing that should draw the eye, so it earns it. */
+function UsageMeter({ label, used, total, percent, compact }: Usage & { compact?: boolean }) {
+  const share = percent ?? (total && used !== undefined ? (used / total) * 100 : undefined);
+  if (share === undefined) return <div className={`usage ${compact ? "compact" : ""}`}><span className="usage-label">{label}</span><span className="muted small">—</span></div>;
+  const level = share >= 90 ? "critical" : share >= 70 ? "warn" : "ok";
+  const detail = total && used !== undefined ? `${formatBytes(used)} / ${formatBytes(total)}` : `${share.toFixed(0)}%`;
+  return <div className={`usage ${compact ? "compact" : ""}`} title={`${label}: ${detail}`}>
+    <span className="usage-label">{label}</span>
+    <span className="usage-track"><span className={`usage-fill ${level}`} style={{ width: `${Math.max(2, Math.min(100, share))}%` }} /></span>
+    <span className="usage-value">{share.toFixed(share < 10 ? 1 : 0)}%</span>
+    {!compact && <span className="usage-detail muted">{detail}</span>}
+  </div>;
+}
+
+/** The model the agent reports it is running under, which only the agent knows. */
+function ModelChip({ telemetry }: { telemetry?: Record<string, any> }) {
+  const llm = telemetry?.llm;
+  if (!llm?.provider) return <span className="muted small">No model selected</span>;
+  return <span className="model-chip" title={llm.name ? `${llm.name} · ${llm.provider}/${llm.model}` : `${llm.provider}/${llm.model}`}>
+    <span className="model-provider">{llm.provider}</span>
+    <span className="model-name">{llm.model}</span>
+  </span>;
+}
+
 function formatBytes(value?: number) {
   if (!value) return "0 B";
   const units = ["B", "KiB", "MiB", "GiB"];
@@ -326,7 +362,17 @@ function AgentMonitor({ agent }: { agent: Agent }) {
   const current = metrics.current ?? {};
   const signedIn = modelCatalogFromCapabilities(agent.capabilities).filter((provider) => provider.configured);
   return <div className="stack"><ErrorBanner value={error} />
-    <div className="stat-grid monitor-stats"><div className="stat"><small>Sessions</small><b>{current.capacity_used ?? 0} / {current.capacity ?? agent.capacity}</b></div><div className="stat"><small>Memory RSS</small><b>{formatBytes(current.rss_bytes)}</b></div><div className="stat"><small>Uptime</small><b>{Math.round(current.uptime_seconds ?? 0)}s</b></div><div className="stat"><small>Heartbeat</small><b>{formatTime(current.observed_at)}</b></div><div className="stat"><small>LLM</small><b>{signedIn.length ? "Signed in" : "Not signed in"}</b>{signedIn.length > 0 && <div className="muted small">{signedIn.map((provider) => provider.name).join(", ")}</div>}</div></div>
+    <div className="stat-grid monitor-stats">
+      <div className="stat"><small>Sessions</small><b>{current.capacity_used ?? 0} / {current.capacity ?? agent.capacity}</b><div className="meter"><div style={{ width: `${Math.min(100, ((current.capacity_used ?? 0) / Math.max(1, current.capacity ?? agent.capacity)) * 100)}%` }} /></div></div>
+      <div className="stat"><small>Uptime</small><b>{formatDuration(current.uptime_seconds)}</b><div className="muted small">Heartbeat {formatTime(current.observed_at)}</div></div>
+      <div className="stat"><small>Model</small><b className="stat-model"><ModelChip telemetry={current} /></b><div className="muted small">{signedIn.length ? `Signed in: ${signedIn.map((provider) => provider.name).join(", ")}` : "Not signed in"}</div></div>
+    </div>
+    <div className="card usage-card"><div className="section-head"><div><h2>Resource usage</h2><p className="muted small">As the agent reports it, every heartbeat. Memory is the agent process against its cgroup limit; disk is the filesystem holding its working directory.</p></div></div>
+      <UsageMeter label="CPU" percent={current.cpu_percent} />
+      <UsageMeter label="Memory" used={current.rss_bytes} total={current.memory_total_bytes} />
+      <UsageMeter label="Disk" used={current.disk_used_bytes} total={current.disk_total_bytes} />
+      {Array.isArray(current.load_average) && <div className="muted small">Load average {current.load_average.map((value: number) => value.toFixed(2)).join(" · ")}</div>}
+    </div>
     <div className="log">{logs.length ? logs.map((item) => `${formatTime(item.created)} ${item.level.toUpperCase().padEnd(8)} ${item.message}`).join("\n") : "No agent logs received."}</div>
   </div>;
 }
@@ -356,7 +402,23 @@ function Fleet({ manage }: { manage: (agentId: string) => void }) {
   const load = () => api.get<{items: Agent[]}>("/agents").then((result) => setAgents(result.items)).catch(setError);
   useEffect(() => { load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, []);
   return <section><div className="page-head"><div><h1>Agents</h1><div className="sub">Capacity, health, Pi chat, logs, and agent-owned state.</div></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
-    <div className="card table-wrap"><table><thead><tr><th>Status</th><th>Agent</th><th>Capacity</th><th>Memory</th><th>Last seen</th><th /></tr></thead><tbody>{agents.map((agent) => { const used = Number(agent.telemetry?.capacity_used ?? 0); return <tr key={agent.agent_id}><td><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span></td><td><b>{agent.name}</b><div className="muted small">{agent.description || "No description"} · {agent.agent_version}</div></td><td><div>{used} / {agent.capacity}</div><div className="meter"><div style={{ width: `${Math.min(100, used / Math.max(1, agent.capacity) * 100)}%` }} /></div></td><td>{formatBytes(agent.telemetry?.rss_bytes)}</td><td>{formatTime(agent.last_seen)}</td><td><button className="sm" onClick={() => manage(agent.agent_id)}>Manage</button></td></tr>; })}</tbody></table>{!agents.length && <div className="empty">No agents registered yet.</div>}</div>
+    <div className="card table-wrap"><table className="fleet-table"><thead><tr><th>Status</th><th>Agent</th><th>Model</th><th>Sessions</th><th>Usage</th><th>Last seen</th><th /></tr></thead><tbody>{agents.map((agent) => {
+      const telemetry = agent.telemetry ?? {};
+      const used = Number(telemetry.capacity_used ?? 0);
+      return <tr key={agent.agent_id}>
+        <td><span className={`badge ${agent.working ? "RUNNING" : agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.working ? "THINKING" : agent.online ? "ONLINE" : "OFFLINE"}</span></td>
+        <td><b>{agent.name}</b><div className="muted small">{agent.description || "No description"} · {agent.agent_version}</div></td>
+        <td><ModelChip telemetry={telemetry} /></td>
+        <td><div className="sessions"><b>{used} / {agent.capacity}</b><span className="meter"><span style={{ width: `${Math.min(100, (used / Math.max(1, agent.capacity)) * 100)}%` }} /></span></div></td>
+        <td><div className="usage-stack">
+          <UsageMeter compact label="CPU" percent={telemetry.cpu_percent} />
+          <UsageMeter compact label="MEM" used={telemetry.rss_bytes} total={telemetry.memory_total_bytes} />
+          <UsageMeter compact label="DISK" used={telemetry.disk_used_bytes} total={telemetry.disk_total_bytes} />
+        </div></td>
+        <td>{formatTime(agent.last_seen)}</td>
+        <td><button className="sm" onClick={() => manage(agent.agent_id)}>Manage</button></td>
+      </tr>;
+    })}</tbody></table>{!agents.length && <div className="empty">No agents registered yet.</div>}</div>
   </section>;
 }
 
