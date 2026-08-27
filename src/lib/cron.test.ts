@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeCron, fromLocalInput, toLocalInput } from "./cron";
+import { describeCron, filterSkills, fromLocalInput, relativeTime, toLocalInput } from "./cron";
 
 describe("describeCron", () => {
   it("reads a schedule back in plain English", () => {
@@ -31,5 +31,37 @@ describe("the datetime-local round trip", () => {
     expect(toLocalInput(null)).toBe("");
     expect(fromLocalInput("")).toBeNull();
     expect(fromLocalInput("not a date")).toBeNull();
+  });
+});
+
+describe("filterSkills", () => {
+  const skills = ["release-notes", "Dev CVE Fix", "jira_triage", "deploy"];
+
+  it("finds a skill however its name is punctuated", () => {
+    // The naming convention differs between hand-placed and imported skills; searching
+    // should not require remembering which one you are looking at.
+    expect(filterSkills(skills, "release notes")).toEqual(["release-notes"]);
+    expect(filterSkills(skills, "RELEASE-NOTES")).toEqual(["release-notes"]);
+    expect(filterSkills(skills, "cve")).toEqual(["Dev CVE Fix"]);
+    expect(filterSkills(skills, "jira triage")).toEqual(["jira_triage"]);
+    expect(filterSkills(skills, "e")).toHaveLength(4);
+  });
+
+  it("returns everything for an empty query and nothing for a miss", () => {
+    expect(filterSkills(skills, "")).toEqual(skills);
+    expect(filterSkills(skills, "   ")).toEqual(skills);
+    expect(filterSkills(skills, "nonexistent")).toEqual([]);
+  });
+});
+
+describe("relativeTime", () => {
+  it("says how long is left, at the coarseness that is actually useful", () => {
+    const now = Date.now();
+    expect(relativeTime(null)).toBe("Never");
+    expect(relativeTime(now - 60_000)).toBe("Due now");
+    expect(relativeTime(now + 30_000)).toBe("in 30s");
+    expect(relativeTime(now + 20 * 60_000)).toBe("in 20 min");
+    expect(relativeTime(now + 6 * 3_600_000)).toBe("in 6 h");
+    expect(relativeTime(now + 3 * 86_400_000)).toBe("in 3 days");
   });
 });

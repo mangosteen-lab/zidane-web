@@ -910,9 +910,27 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
   background: var(--surface-2); padding: 14px; display: grid; gap: 10px;
 }
 
+/* Name and instructions, then the one thing the list is read for — when it next fires —
+   then the actions. The middle column is fixed so the countdowns line up down the page. */
+.cron-task-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px 18px; align-items: start; }
+.cron-title { min-width: 0; display: grid; gap: 3px; }
+.cron-title b { margin-right: 6px; }
+.cron-next { display: grid; gap: 1px; justify-items: end; text-align: right; min-width: 120px; }
+.cron-next b { font-size: 15px; }
+.cron-actions { flex-wrap: wrap; justify-content: flex-end; }
+.cron-task.paused { opacity: 0.72; }
+
 .cron-meta {
-  display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline;
+  display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center;
   font-size: 12.5px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.cron-meta code { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1px 6px; }
+.skill-tags { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+
+@media (max-width: 720px) {
+  .cron-task-head { grid-template-columns: 1fr; }
+  .cron-next { justify-items: start; text-align: left; }
+  .cron-actions { justify-content: flex-start; }
 }
 
 .run-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
@@ -932,9 +950,41 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
   border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px;
 }
 
-.chip-picker { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
-.chip-picker .chip { cursor: pointer; }
-.chip-picker .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* The task form. Two columns: what the task is on the left, when and how on the right,
+   collapsing to one on a narrow page. */
+.task-form { display: grid; gap: 14px; }
+.form-head h4 { margin: 0; font-size: 14px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 20px; align-items: start; }
+.form-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.task-form textarea { min-height: 120px; resize: vertical; }
+.label-text { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+
+/* Presets write into the cron field rather than replacing it: the field stays the truth. */
+.preset-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.preset-row .chip { cursor: pointer; font-family: inherit; }
+
+/* An agent can carry dozens of skills, so the list is searchable and what is already
+   chosen is lifted out of it — hunting a long list for your own selection is the thing
+   that makes a multi-select tedious. */
+.skill-picker {
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); padding: 8px; display: grid; gap: 8px;
+}
+.skill-head { align-items: baseline; }
+.selected-skills { display: flex; flex-wrap: wrap; gap: 4px; }
+.selected-skills .chip { cursor: pointer; }
+.skill-search { width: 100%; }
+.skill-options { max-height: 190px; overflow-y: auto; display: grid; gap: 1px; }
+.skill-option {
+  display: flex; align-items: center; gap: 8px; margin: 0; padding: 5px 6px;
+  border-radius: var(--radius-sm); cursor: pointer; color: var(--text); font-size: 13px;
+}
+.skill-option:hover { background: var(--surface-2); }
+.skill-option.on { color: var(--accent); }
+.skill-option input { width: auto; margin: 0; }
+.skill-option span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 /* The live cron reading sits under the field; when it cannot be read, it says why. */
 small.bad { color: var(--fail); }

@@ -96,3 +96,29 @@ export function fromLocalInput(value: string): number | null {
   const at = Date.parse(value);
   return Number.isFinite(at) ? at : null;
 }
+
+/**
+ * Filter a skill list by name.
+ *
+ * Case- and separator-insensitive, so "release notes" finds `release-notes` — the naming
+ * convention differs between hand-placed skills and imported ones, and nobody should have
+ * to remember which is which to search.
+ */
+export function filterSkills(skills: string[], query: string): string[] {
+  const needle = query.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (!needle) return skills;
+  return skills.filter((skill) => skill.toLowerCase().replace(/[\s_-]+/g, "").includes(needle));
+}
+
+/** How long until the next firing, which is what anyone reads a schedule list for. */
+export function relativeTime(at?: number | null): string {
+  if (!at) return "Never";
+  const seconds = Math.round((at - Date.now()) / 1000);
+  if (seconds < 0) return "Due now";
+  if (seconds < 90) return `in ${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 90) return `in ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `in ${hours} h`;
+  return `in ${Math.round(hours / 24)} days`;
+}

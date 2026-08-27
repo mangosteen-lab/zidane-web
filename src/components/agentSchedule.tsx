@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
-import { describeCron, fromLocalInput, toLocalInput } from "../lib/cron";
+import { describeCron, filterSkills, fromLocalInput, relativeTime, toLocalInput } from "../lib/cron";
 
 type AgentTarget = { agent_id: string; name: string; online: boolean; capabilities?: Record<string, unknown> };
 type Run = { started_at: number; finished_at: number; duration_ms: number; status: string; output?: string; error?: string };
@@ -16,6 +16,14 @@ const BLANK: Draft = { name: "", description: "", schedule: "0 2 * * *", skills:
 const SCHEDULE_HELP = `Standard five-field cron, evaluated in UTC: minute hour day-of-month month day-of-week.
 Examples — "0 2 * * *" every day at 02:00, "*/15 9-17 * * mon-fri" every 15 minutes during weekday office hours, "0 0 1 * *" the first of each month.
 A run that is missed while the agent is offline is not made up: the schedule resumes at its next firing.`;
+
+/** A task as the write routes want it, so pausing does not have to reopen the form. */
+function taskBody(task: CronTask) {
+  return {
+    name: task.name, description: task.description, schedule: task.schedule,
+    skills: task.skills, starts_at: task.starts_at, ends_at: task.ends_at, enabled: task.enabled,
+  };
+}
 
 /** The schedule in words, or a plain admission that it cannot be read. */
 function readSchedule(expression: string) {
@@ -52,38 +60,120 @@ function RunCard({ label, run }: { label: string; run: Run | null }) {
   </div>;
 }
 
-function TaskForm({ draft, setDraft, skills, onSave, onCancel, saving }: {
+/**
+ * The common schedules, so the ordinary case never requires knowing cron.
+ *
+ * The raw field stays authoritative — a preset just writes into it — because anything
+ * beyond these five is faster to type than to build out of controls.
+ */
+const PRESETS: [string, string][] = [
+  ["Hourly", "0 * * * *"],
+  ["Daily 02:00", "0 2 * * *"],
+  ["Weekdays 09:00", "0 9 * * mon-fri"],
+  ["Weekly, Monday", "0 9 * * mon"],
+  ["Monthly, 1st", "0 3 1 * *"],
+];
+
+/**
+ * Pick from the agent's installed skills.
+ *
+ * An agent can carry dozens, so the list is searchable and what is already chosen is
+ * lifted out of it — scrolling a long list to find what you selected is the thing that
+ * makes a multi-select tedious.
+ */
+function SkillPicker({ skills, selected, onChange }: {
+  skills: string[]; selected: string[]; onChange: (skills: string[]) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const matches = useMemo(() => filterSkills(skills, query), [skills, query]);
+  const toggle = (skill: string) => onChange(
+    selected.includes(skill) ? selected.filter((item) => item !== skill) : [...selected, skill],
+  );
+
+  if (!skills.length) {
+    return <div className="skill-picker"><div className="empty small">This agent has no skills installed. The task will run with all of them.</div></div>;
+  }
+  return <div className="skill-picker">
+    <div className="spread skill-head">
+      <span className="muted small">{selected.length ? `${selected.length} selected` : "None selected — the run sees every skill"}</span>
+      {selected.length > 0 && <button type="button" className="sm link" onClick={() => onChange([])}>Clear</button>}
+    </div>
+    {selected.length > 0 && <div className="selected-skills">{selected.map((skill) => (
+      <button type="button" key={skill} className="chip on" onClick={() => toggle(skill)} title={`Remove ${skill}`}>{skill} <span aria-hidden="true">×</span></button>
+    ))}</div>}
+    <input
+      className="skill-search"
+      value={query}
+      onChange={(event) => setQuery(event.target.value)}
+      placeholder={`Search ${skills.length} skill${skills.length === 1 ? "" : "s"}…`}
+      // Enter picks the top match, so a long list can be worked through without the mouse.
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || !matches.length) return;
+        event.preventDefault();
+        toggle(matches[0]);
+        setQuery("");
+      }}
+    />
+    <div className="skill-options">
+      {matches.map((skill) => <label key={skill} className={`skill-option ${selected.includes(skill) ? "on" : ""}`}>
+        <input type="checkbox" checked={selected.includes(skill)} onChange={() => toggle(skill)} />
+        <span>{skill}</span>
+      </label>)}
+      {!matches.length && <div className="empty small">No skill matches “{query.trim()}”.</div>}
+    </div>
+  </div>;
+}
+
+function TaskForm({ draft, setDraft, skills, onSave, onCancel, saving, editing }: {
   draft: Draft; setDraft: (draft: Draft) => void; skills: string[];
-  onSave: () => void; onCancel: () => void; saving: boolean;
+  onSave: () => void; onCancel: () => void; saving: boolean; editing: boolean;
 }) {
   const description = useMemo(() => describeCron(draft.schedule), [draft.schedule]);
-  const toggle = (skill: string) => setDraft({
-    ...draft,
-    skills: draft.skills.includes(skill) ? draft.skills.filter((item) => item !== skill) : [...draft.skills, skill],
-  });
-  return <div className="subcard stack">
-    <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Task name" />
-    <textarea value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} placeholder="What the agent should do, in enough detail to act on unattended" />
-    <label className="field">
-      <span>Schedule <span className="hint" title={SCHEDULE_HELP}>?</span></span>
-      <input className="mono" value={draft.schedule} onChange={(event) => setDraft({ ...draft, schedule: event.target.value })} placeholder="0 2 * * *" />
-      <small className={description.ok ? "muted" : "bad"}>{description.ok ? description.text : description.error}</small>
-    </label>
-    <label className="field"><span>Skills</span>
-      <div className="chip-picker">
-        {skills.map((skill) => <button key={skill} type="button" className={`chip ${draft.skills.includes(skill) ? "on" : ""}`} onClick={() => toggle(skill)}>{skill}</button>)}
-        {!skills.length && <span className="muted small">This agent has no skills installed. The task will run with all of them.</span>}
-      </div>
-      <small className="muted">{draft.skills.length ? "The run sees only these skills." : "Leave empty to give the run every skill the agent has."}</small>
-    </label>
-    <div className="row">
-      <label className="field"><span>Start time</span><input type="datetime-local" value={draft.starts_at} onChange={(event) => setDraft({ ...draft, starts_at: event.target.value })} /></label>
-      <label className="field"><span>End time</span><input type="datetime-local" value={draft.ends_at} onChange={(event) => setDraft({ ...draft, ends_at: event.target.value })} /></label>
-    </div>
-    <div className="row">
+  const current = draft.schedule.trim().toLowerCase();
+  const ready = draft.name.trim() && description.ok;
+  return <div className="subcard task-form">
+    <div className="spread form-head">
+      <h4>{editing ? "Edit task" : "New scheduled task"}</h4>
       <label className="inline"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} /> Enabled</label>
-      <button onClick={onSave} disabled={saving || !draft.name.trim() || !description.ok}>Save task</button>
+    </div>
+
+    <div className="form-grid">
+      <div className="stack">
+        <label className="field"><span>Name</span>
+          <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Nightly CVE sweep" autoFocus />
+        </label>
+        <label className="field"><span>Instructions</span>
+          <textarea rows={6} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} placeholder="What the agent should do, in enough detail to act on unattended. No one will answer a question it asks." />
+          <small className="muted">This is the prompt the run is given.</small>
+        </label>
+      </div>
+
+      <div className="stack">
+        <label className="field"><span>Schedule <span className="hint" title={SCHEDULE_HELP}>?</span></span>
+          <div className="preset-row">{PRESETS.map(([label, expression]) => (
+            <button type="button" key={label} className={`chip ${current === expression ? "on" : ""}`} onClick={() => setDraft({ ...draft, schedule: expression })}>{label}</button>
+          ))}</div>
+          <input className="mono" value={draft.schedule} onChange={(event) => setDraft({ ...draft, schedule: event.target.value })} placeholder="0 2 * * *" spellCheck={false} />
+          <small className={description.ok ? "muted" : "bad"}>{description.ok ? description.text : description.error}</small>
+        </label>
+        <div className="field"><span className="label-text">Skills</span>
+          <SkillPicker skills={skills} selected={draft.skills} onChange={(chosen) => setDraft({ ...draft, skills: chosen })} />
+        </div>
+        <div className="field"><span className="label-text">Active window <span className="hint" title="Optional. Outside this window the schedule is ignored, which is how a task is given an end date without deleting it.">?</span></span>
+          <div className="row">
+            <input type="datetime-local" value={draft.starts_at} onChange={(event) => setDraft({ ...draft, starts_at: event.target.value })} aria-label="Start time" />
+            <span className="muted">→</span>
+            <input type="datetime-local" value={draft.ends_at} onChange={(event) => setDraft({ ...draft, ends_at: event.target.value })} aria-label="End time" />
+            {(draft.starts_at || draft.ends_at) && <button type="button" className="sm link" onClick={() => setDraft({ ...draft, starts_at: "", ends_at: "" })}>Clear</button>}
+          </div>
+          <small className="muted">Leave empty to run from now until the task is deleted.</small>
+        </div>
+      </div>
+    </div>
+
+    <div className="form-actions">
       <button className="sm" onClick={onCancel}>Cancel</button>
+      <button className="primary" onClick={onSave} disabled={saving || !ready}>{saving ? "Saving…" : editing ? "Save changes" : "Create task"}</button>
     </div>
   </div>;
 }
@@ -173,27 +263,33 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
     </div>
     <ErrorBanner value={error} />
     {note && <div className="banner ok spread"><span>{note}</span><button className="sm link" onClick={() => setNote("")}>Dismiss</button></div>}
-    {editing === "new" && <TaskForm draft={draft} setDraft={setDraft} skills={skills} saving={busy} onSave={save} onCancel={() => setEditing(null)} />}
+    {editing === "new" && <TaskForm draft={draft} setDraft={setDraft} skills={skills} saving={busy} editing={false} onSave={save} onCancel={() => setEditing(null)} />}
     <div className="cron-list">{tasks.map((task) => editing === task.id
-      ? <TaskForm key={task.id} draft={draft} setDraft={setDraft} skills={skills} saving={busy} onSave={save} onCancel={() => setEditing(null)} />
-      : <div className="cron-task" key={task.id}>
-        <div className="spread">
-          <div>
-            <b>{task.name}</b> <span className={`badge ${task.enabled ? "ONLINE" : "OFFLINE"}`}>{task.enabled ? "ON" : "PAUSED"}</span>
-            <div className="muted small">{task.description || "No description"}</div>
+      ? <TaskForm key={task.id} draft={draft} setDraft={setDraft} skills={skills} saving={busy} editing onSave={save} onCancel={() => setEditing(null)} />
+      : <div className={`cron-task ${task.enabled ? "" : "paused"}`} key={task.id}>
+        <div className="cron-task-head">
+          <div className="cron-title">
+            <b>{task.name}</b>
+            {!task.enabled && <span className="badge OFFLINE">PAUSED</span>}
+            {task.last_failure && !task.last_success && <span className="badge FAILED">FAILING</span>}
+            <div className="muted small">{task.description || "No instructions"}</div>
           </div>
-          <div className="row">
+          <div className="cron-next">
+            <span className="muted small">{task.enabled ? "Next run" : "Schedule paused"}</span>
+            <b>{task.enabled ? relativeTime(task.next_run_at) : "—"}</b>
+            {task.enabled && task.next_run_at && <span className="muted small">{formatTime(task.next_run_at)}</span>}
+          </div>
+          <div className="row cron-actions">
             <button className="sm" onClick={() => runNow(task)} disabled={busy}>Run now</button>
             <button className="sm" onClick={() => edit(task)}>Edit</button>
+            <button className="sm" onClick={() => act(api.put(`/agents/${agent.agent_id}/crontab/${task.id}`, { ...taskBody(task), enabled: !task.enabled }))} disabled={busy}>{task.enabled ? "Pause" : "Resume"}</button>
             <button className="sm danger" onClick={() => act(api.del(`/agents/${agent.agent_id}/crontab/${task.id}`))} disabled={busy}>Delete</button>
           </div>
         </div>
         <div className="cron-meta">
-          <span className="mono">{task.schedule}</span>
-          <span className="muted">{readSchedule(task.schedule)}</span>
-          <span>Next run: <b>{task.enabled ? formatTime(task.next_run_at) : "Paused"}</b></span>
-          {(task.starts_at || task.ends_at) && <span className="muted">Window: {formatTime(task.starts_at)} → {formatTime(task.ends_at)}</span>}
-          {task.skills.length > 0 && <span className="muted">Skills: {task.skills.join(", ")}</span>}
+          <span><code className="mono">{task.schedule}</code> <span className="muted">{readSchedule(task.schedule)}</span></span>
+          {(task.starts_at || task.ends_at) && <span className="muted">Window {formatTime(task.starts_at)} → {formatTime(task.ends_at)}</span>}
+          {task.skills.length > 0 && <span className="skill-tags">{task.skills.map((skill) => <span className="chip" key={skill}>{skill}</span>)}</span>}
         </div>
         <div className="run-cards"><RunCard label="Last success" run={task.last_success} /><RunCard label="Last failure" run={task.last_failure} /></div>
       </div>)}
