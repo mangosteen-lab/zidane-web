@@ -1,6 +1,7 @@
 import { Fragment, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
@@ -387,12 +388,12 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
 
 function AgentPage({ agentId, section, navigate }: { agentId: string; section: string; navigate: (route: string) => void }) {
   const [agent, setAgent] = useState<Agent | null>(null); const [error, setError] = useState<unknown>(null);
-  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["resources", "Resources"], ["memory", "Memory"], ["models", "Models"], ["transfer", "Migration"]];
+  const sections = [["overview", "Profile"], ["monitor", "Monitor"], ["resources", "Resources"], ["schedule", "Schedule"], ["memory", "Memory"], ["models", "Models"], ["transfer", "Migration"]];
   const active = sections.some(([key]) => key === section) ? section : "overview";
   useEffect(() => { const load = () => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError); load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, [agentId]);
   if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agents</button><ErrorBanner value={error} /></section>;
   if (!agent) return <section><div className="empty">Loading agent…</div></section>;
-  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : <AgentTransfer agent={agent} />;
+  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "schedule" ? <AgentSchedule agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : <AgentTransfer agent={agent} />;
   return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agents</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
 }
 

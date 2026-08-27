@@ -898,3 +898,52 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
 .model-provider { padding: 2px 6px; background: var(--surface-2); color: var(--muted); }
 .model-name { padding: 2px 7px; font-weight: 600; }
 .stat-model { font-size: 14px; }
+
+/* ------------------------------------------------------- scheduled tasks */
+
+/* A schedule is read far more often than it is edited, so the row leads with the two
+   things someone checks — when it next fires, and how the last run went. */
+.cron-list { display: grid; gap: 12px; }
+
+.cron-task {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2); padding: 14px; display: grid; gap: 10px;
+}
+
+.cron-meta {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline;
+  font-size: 12.5px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+
+.run-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+
+.run-card {
+  border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-sm);
+  background: var(--surface); padding: 8px 10px; font-size: 12.5px; display: grid; gap: 4px;
+}
+.run-card.ok { border-left-color: var(--ok); }
+.run-card.bad { border-left-color: var(--fail); }
+.run-card.empty-run { border-left-color: var(--border); display: flex; justify-content: space-between; align-items: baseline; }
+
+/* Task output can be long and is machine-written; let it scroll rather than stretch the row. */
+.run-output {
+  margin: 0; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font-family: var(--mono); font-size: 12px; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px;
+}
+
+.chip-picker { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.chip-picker .chip { cursor: pointer; }
+.chip-picker .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* The live cron reading sits under the field; when it cannot be read, it says why. */
+small.bad { color: var(--fail); }
+
+/* A tooltip marker: hover carries the explanation, so the label stays short. */
+.hint {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--border);
+  font-size: 10px; color: var(--muted); cursor: help; vertical-align: middle;
+}
+
+label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
