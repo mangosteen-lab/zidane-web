@@ -779,3 +779,67 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
 .repo-outcome { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; }
 .repo-outcome b { flex-basis: 100%; }
 .warn-text { color: var(--warn); }
+
+/* A message that has not arrived yet: same row shape as a real one, so the stream
+   does not jump when it does. */
+.chat-msg.typing .chat-author { color: var(--muted); font-weight: 600; }
+.typing-dots { display: flex; gap: 4px; padding: 6px 0 2px; }
+.typing-dots span {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--muted);
+  animation: typing-bounce 1.2s infinite ease-in-out;
+}
+.typing-dots span:nth-child(2) { animation-delay: 0.15s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes typing-bounce {
+  0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .typing-dots span { animation: none; opacity: 0.55; }
+}
+
+/* ------------------------------------------------- threads
+ *
+ * A thread hangs off a message and opens beside the stream, the way Slack does it:
+ * the main conversation stays put and keeps its place.
+ */
+.chat-shell.with-thread { grid-template-columns: 248px minmax(0, 1fr) minmax(0, 22rem); }
+.thread-panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; padding: 0; overflow: hidden; min-width: 0; }
+.thread-parent { padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.thread-link {
+  display: inline-block; margin-top: 4px; padding: 0; height: auto;
+  border: 0; background: none; box-shadow: none;
+  color: var(--accent); font-size: 12.5px; font-weight: 600;
+}
+.thread-link:hover:not(:disabled) { background: none; text-decoration: underline; }
+
+/* The hover action, in the message's own right margin. */
+.chat-msg { position: relative; }
+.msg-action {
+  position: absolute; top: 2px; right: 12px; width: 26px; height: 26px; padding: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); box-shadow: var(--shadow-xs);
+  font-size: 12px; opacity: 0; transition: opacity 0.12s;
+}
+.chat-msg:hover .msg-action { opacity: 1; }
+.msg-action:focus-visible { opacity: 1; }
+
+@media (max-width: 1200px) {
+  .chat-shell.with-thread { grid-template-columns: 248px minmax(0, 1fr); }
+  .thread-panel { grid-column: 1 / -1; max-height: 60vh; }
+}
+
+/* An agent's own mark carries whether it is mid-prompt, so it reads the same from a
+   room, a thread, or a direct message. */
+.dot.working { position: relative; }
+.dot.working::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%;
+  border: 1.5px solid currentColor; animation: working-pulse 1.4s infinite ease-out;
+}
+@keyframes working-pulse {
+  0% { opacity: 0.8; transform: scale(0.85); }
+  100% { opacity: 0; transform: scale(1.5); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot.working::after { animation: none; opacity: 0.5; }
+}

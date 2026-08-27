@@ -12,9 +12,8 @@ import { Turn, conversationFromEvents } from "./lib/conversation";
 
 type Agent = {
   agent_id: string; name: string; agent_version: string; description: string;
-  capacity: number; status: string; online: boolean; last_seen: number;
+  capacity: number; status: string; online: boolean; working?: boolean; last_seen: number;
   capabilities: Record<string, unknown>; telemetry?: Record<string, any>;
-  chat_conversation_id?: string;
 };
 type SecretValue = { key: string; configured: boolean };
 type ConfigMap = Scope & {
@@ -48,7 +47,8 @@ type Knowledge = {
 type AccountSkill = Scope & { skill_id: string; name: string; size_bytes: number; updated_at: number };
 type AccountSkillDetail = AccountSkill & { content: string };
 type Room = { room_id: string; name: string; is_default: boolean };
-type Message = { message_id: string; author_type: string; author_id: string; text: string; created: number };
+type Thread = { thread_id: string; agent_id: string | null; room_id: string | null; parent_message_id: string; title: string; status: "live" | "compacted"; reply_count?: number; last_activity: number; created: number };
+type Message = { message_id: string; author_type: string; author_id: string; text: string; created: number; thread?: Thread | null };
 type Memory = { id: string; text: string; tags: string[]; sensitivity: string; expires_at?: number };
 type AgentKey = { key_id: string; name: string; prefix: string; created_at: number; revoked: boolean };
 
@@ -94,7 +94,7 @@ function Login({ ready }: { ready: () => void }) {
 }
 
 /** One entry in a chat stream, already resolved to who said it and when. */
-type Post = { id: string; author: string; time: number; body: ReactNode };
+type Post = { id: string; author: string; time: number; body: ReactNode; message?: Message };
 
 function Avatar({ name, size }: { name: string; size?: "sm" }) {
   const broadcast = name === "all";
@@ -104,8 +104,8 @@ function Avatar({ name, size }: { name: string; size?: "sm" }) {
 }
 
 /** The flat transcript: a block per speaker, a divider per day. */
-function ChatStream({ posts, empty, streamRef, onScroll }: { posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void }) {
-  if (!posts.length) return <div className="chat-stream" ref={streamRef} onScroll={onScroll}><div className="chat-blank">{empty}</div></div>;
+function ChatStream({ posts, empty, streamRef, onScroll, trailing, onThread }: { posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void; trailing?: ReactNode; onThread?: (message: Message) => void }) {
+  if (!posts.length) return <div className="chat-stream" ref={streamRef} onScroll={onScroll}><div className="chat-blank">{empty}{trailing}</div></div>;
   return <div className="chat-stream" ref={streamRef} onScroll={onScroll}>
     {posts.map((post, index) => {
       const previous = posts[index - 1];
@@ -119,10 +119,14 @@ function ChatStream({ posts, empty, streamRef, onScroll }: { posts: Post[]; empt
           <div>
             {!grouped && <div className="chat-meta"><span className="chat-author">{post.author}</span><span className="chat-time">{clockTime(post.time)}</span></div>}
             {post.body}
+            {/* Slack shows a reply count only once there is one to show. */}
+            {post.message?.thread && (post.message.thread.reply_count ?? 0) > 0 && <button className="thread-link" onClick={() => onThread?.(post.message!)}>{post.message.thread.reply_count} {post.message.thread.reply_count === 1 ? "reply" : "replies"}{post.message.thread.status === "compacted" && " · archived"}</button>}
           </div>
+          {onThread && post.message && <button className="msg-action" onClick={() => onThread(post.message!)} title="Reply in thread" aria-label="Reply in thread">💬</button>}
         </div>
       </Fragment>;
     })}
+    {trailing}
   </div>;
 }
 
@@ -131,6 +135,59 @@ function ChatHeader({ title, hash, topic, badge, actions }: { title: string; has
     <div><h2>{hash && <span className="hash">#</span>}{title}{badge}</h2><p className="topic">{topic}</p></div>
     <div className="row">{actions}</div>
   </header>;
+}
+
+/** Mention completion, shared by every composer that dispatches to agents. */
+function useMentions(agents: Agent[]) {
+  const [mention, setMention] = useState<MentionToken | null>(null);
+  const [highlight, setHighlight] = useState(0);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const restoreCaret = useRef<number | null>(null);
+  const matches = useMemo(() => mentionMatches(mention, agents.map((agent) => agent.name)), [mention, agents]);
+
+  function complete(name: string, text: string, setText: (next: string) => void) {
+    if (!mention || !input.current) return;
+    const applied = applyMention(text, mention, input.current.selectionStart, name);
+    restoreCaret.current = applied.caret;
+    setText(applied.text);
+    setMention(null);
+  }
+
+  function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>, text: string, setText: (next: string) => void) {
+    if (!mention || !matches.length) return;
+    if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((current) => (current + 1) % matches.length); return; }
+    if (event.key === "ArrowUp") { event.preventDefault(); setHighlight((current) => (current - 1 + matches.length) % matches.length); return; }
+    if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); complete(matches[highlight] ?? matches[0], text, setText); return; }
+    if (event.key === "Escape") { event.preventDefault(); setMention(null); }
+  }
+
+  function menu(text: string, setText: (next: string) => void) {
+    if (!mention || !matches.length) return null;
+    return <ul className="mention-menu">{matches.map((name, index) => <li key={name}>
+      {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
+      <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name, text, setText); }}>
+        <Avatar name={name} size="sm" />
+        <span className="name">@{name}</span>
+        <span className="hint">{name === "all" ? "every agent" : agents.find((agent) => agent.name === name)?.online ? "online" : "offline"}</span>
+      </button>
+    </li>)}</ul>;
+  }
+
+  /** Put the caret back after a completion rewrote the text around it. */
+  function useCaretRestore(text: string) {
+    useEffect(() => {
+      if (restoreCaret.current === null || !input.current) return;
+      input.current.focus();
+      input.current.setSelectionRange(restoreCaret.current, restoreCaret.current);
+      restoreCaret.current = null;
+    }, [text]);
+  }
+
+  return {
+    input, menu, keyDown, useCaretRestore,
+    trackCaret: (value: string, caret: number) => { setMention(mentionToken(value, caret)); setHighlight(0); },
+    close: () => setMention(null),
+  };
 }
 
 /** The bordered composer box: textarea above, hint and Send below. */
@@ -158,27 +215,43 @@ function Composer({ value, setValue, onSend, disabled, placeholder, hint, extra,
   </div>;
 }
 
-function AgentChat({ agent, heading, action }: { agent: Agent; heading?: string; action?: ReactNode }) {
-  const [text, setText] = useState("");
-  const [turns, setTurns] = useState<Turn[]>([]);
+/** Poll one message stream. Both the direct stream and a thread take this shape. */
+function useStream(path: string) {
+  const [state, setState] = useState<{items: Message[]; pending: string[]; thread?: Thread; parent?: Message | null}>({ items: [], pending: [] });
   const [loaded, setLoaded] = useState(false);
-  const [conversation, setConversation] = useState(agent.chat_conversation_id ?? "");
   const [error, setError] = useState<unknown>(null);
-  const log = useRef<HTMLDivElement | null>(null);
-  const pinned = useRef(true);
-  // The agent record is the authority, but a send or reset knows the new id first.
-  useEffect(() => { setConversation((current) => current || agent.chat_conversation_id || ""); }, [agent.chat_conversation_id]);
   useEffect(() => {
     let live = true;
-    const refresh = () => api.get<{items: any[]}>(`/agents/${agent.agent_id}/events?limit=800`)
-      .then((result) => { if (live) { setTurns(conversationFromEvents(result.items, conversation || undefined)); setLoaded(true); } })
+    const refresh = () => api.get<any>(path)
+      .then((result) => { if (live) { setState({ ...result, pending: result.pending ?? [] }); setLoaded(true); } })
       .catch((exception) => { if (live) setError(exception); });
+    setLoaded(false); setState({ items: [], pending: [] });
     refresh();
     const timer = setInterval(refresh, 900);
     return () => { live = false; clearInterval(timer); };
-  }, [agent.agent_id, conversation]);
-  // Follow the stream, unless the reader has scrolled up to read something.
-  useEffect(() => { if (pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [turns]);
+  }, [path]);
+  return { state, setState, loaded, error, setError };
+}
+
+/** Direct messages with an agent: one flat stream, threads hanging off messages. */
+function AgentChat({ agent, action, onThread }: { agent: Agent; action?: ReactNode; onThread: (message: Message) => void }) {
+  const [text, setText] = useState("");
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const log = useRef<HTMLDivElement | null>(null);
+  const pinned = useRef(true);
+  const { state, setState, loaded, error, setError } = useStream(`/agents/${agent.agent_id}/messages`);
+  // Two sources on purpose: the stream is durable and outlives event retention, while
+  // the event feed is the only thing carrying a reply as it is still being written.
+  useEffect(() => {
+    let live = true;
+    const refresh = () => api.get<{items: any[]}>(`/agents/${agent.agent_id}/events?limit=400`)
+      .then((result) => { if (live) setTurns(conversationFromEvents(result.items, agent.agent_id)); })
+      .catch(() => undefined);
+    refresh();
+    const timer = setInterval(refresh, 900);
+    return () => { live = false; clearInterval(timer); };
+  }, [agent.agent_id]);
+  useEffect(() => { if (pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items, turns]);
   function trackScroll() {
     const node = log.current;
     if (node) pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
@@ -187,36 +260,25 @@ function AgentChat({ agent, heading, action }: { agent: Agent; heading?: string;
     if (!text.trim()) return;
     try {
       setError(null);
-      const result = await api.post<{delivery_id: string; conversation_id: string}>(`/agents/${agent.agent_id}/prompts`, { text });
-      setConversation(result.conversation_id);
-      setText("");
-      pinned.current = true;
-      setTurns((current) => [...current, { delivery_id: `pending-${Date.now()}`, prompt: text, answer: "", status: "running", created: Date.now() / 1000 }]);
+      await api.post(`/agents/${agent.agent_id}/prompts`, { text });
+      setText(""); pinned.current = true;
+      setState((current) => ({ ...current, items: [...current.items, { message_id: `pending-${Date.now()}`, author_type: "user", author_id: "", text, created: Date.now() / 1000 }] }));
     } catch (exception) { setError(exception); }
   }
-  async function reset() {
-    if (turns.length && !confirm(`Start a new conversation with ${agent.name}? It keeps its skills, memory, and knowledge, but forgets this exchange.`)) return;
-    try {
-      setError(null);
-      const result = await api.post<{conversation_id: string}>(`/agents/${agent.agent_id}/chat/reset`);
-      setTurns([]); setConversation(result.conversation_id);
-    } catch (exception) { setError(exception); }
-  }
-  // Each turn is two posts: the prompt, then whatever came back for it.
-  const posts: Post[] = turns.flatMap((turn) => [
-    { id: `${turn.delivery_id}-ask`, author: "You", time: turn.created, body: <div className="chat-text">{turn.prompt || <span className="muted">(prompt no longer retained)</span>}</div> },
-    { id: `${turn.delivery_id}-reply`, author: agent.name, time: turn.created, body: <div className="chat-text">
-      {turn.answer ? <Markdown text={turn.answer} /> : <span className="muted">{turn.status === "running" ? "Working…" : "No text in this reply."}</span>}
-      {turn.status !== "running" && turn.status !== "completed" && <div className="chat-status"><span className={`badge ${turn.status === "cancelled" ? "QUEUED" : "FAILED"}`}>{turn.status}</span>{turn.error && <span className="error-text">{turn.error}</span>}</div>}
-    </div> },
-  ]);
+  const live = turns.find((turn) => turn.status === "running");
+  const posts: Post[] = state.items.map((message) => ({
+    id: message.message_id, author: message.author_type === "user" ? "You" : agent.name,
+    time: message.created, message,
+    body: <div className="chat-text">{message.author_type === "user" ? message.text : <Markdown text={message.text} />}</div>,
+  }));
+  if (live) posts.push({ id: `${live.delivery_id}-live`, author: agent.name, time: live.created, body: <div className="chat-text">{live.answer ? <Markdown text={live.answer} /> : <span className="muted">Working…</span>}</div> });
 
   return <section className="card chat-main">
-    <ChatHeader title={heading ?? "Chat"} topic="One continuing Pi session. Durable memory outlives a reset; this exchange does not."
-      badge={<span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span>}
-      actions={<>{action}<button className="sm" onClick={() => void reset()} disabled={!loaded}>New conversation</button></>} />
-    <ChatStream posts={posts} streamRef={log} onScroll={trackScroll}
-      empty={loaded ? <>No conversation with <b>{agent.name}</b> yet. Send a prompt to start a Pi session.</> : "Loading…"} />
+    <ChatHeader title={agent.name} topic="Direct messages. Reply in thread to give a message its own Pi session."
+      badge={<span className={`badge ${agent.working ? "RUNNING" : agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.working ? "THINKING" : agent.online ? "ONLINE" : "OFFLINE"}</span>}
+      actions={action} />
+    <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} onThread={onThread}
+      empty={loaded ? <>No messages with <b>{agent.name}</b> yet.</> : "Loading…"} />
     <div><ErrorBanner value={error} />
       <Composer value={text} setValue={setText} onSend={() => void send()} disabled={!agent.online}
         placeholder={`Message ${agent.name}`}
@@ -303,94 +365,104 @@ type ChatTarget = { kind: "room"; id: string } | { kind: "agent"; id: string };
 // A search box only earns its space once the two lists stop fitting at a glance.
 const SEARCHABLE_AT = 8;
 
-function RoomChat({ room, agents }: { room: Room; agents: Agent[] }) {
+function RoomChat({ room, agents, onThread }: { room: Room; agents: Agent[]; onThread: (message: Message) => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
-  const [mention, setMention] = useState<MentionToken | null>(null);
-  const [highlight, setHighlight] = useState(0);
   const [error, setError] = useState<unknown>(null);
-  const input = useRef<HTMLTextAreaElement | null>(null);
-  const restoreCaret = useRef<number | null>(null);
   const log = useRef<HTMLDivElement | null>(null);
+  const mentions = useMentions(agents);
+  mentions.useCaretRestore(text);
   const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
-  const matches = useMemo(() => mentionMatches(mention, agents.map((agent) => agent.name)), [mention, agents]);
 
-  useEffect(() => { setText(""); setMention(null); setMessages([]); }, [room.room_id]);
+  useEffect(() => { setText(""); mentions.close(); setMessages([]); }, [room.room_id]);
   useEffect(() => {
-    const load = () => api.get<{items: Message[]}>(`/rooms/${room.room_id}/messages`).then((result) => setMessages(result.items)).catch(setError);
+    const load = () => api.get<{items: Message[]}>(`/rooms/${room.room_id}/messages`)
+      .then((result) => setMessages(result.items))
+      .catch(setError);
     load();
     const timer = setInterval(load, 900);
     return () => clearInterval(timer);
   }, [room.room_id]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [messages]);
-  // A completion rewrites the text around the caret, so put the caret back after it.
-  useEffect(() => {
-    if (restoreCaret.current === null || !input.current) return;
-    input.current.focus();
-    input.current.setSelectionRange(restoreCaret.current, restoreCaret.current);
-    restoreCaret.current = null;
-  }, [text]);
-
-  function trackCaret(value: string, caret: number) {
-    setMention(mentionToken(value, caret));
-    setHighlight(0);
-  }
-
-  function complete(name: string) {
-    if (!mention || !input.current) return;
-    const applied = applyMention(text, mention, input.current.selectionStart, name);
-    restoreCaret.current = applied.caret;
-    setText(applied.text);
-    setMention(null);
-  }
 
   async function send() {
     if (!text.trim()) return;
-    try { await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); setMention(null); }
+    try { await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); mentions.close(); }
     catch (exception) { setError(exception); }
-  }
-
-  function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (mention && matches.length) {
-      if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((current) => (current + 1) % matches.length); return; }
-      if (event.key === "ArrowUp") { event.preventDefault(); setHighlight((current) => (current - 1 + matches.length) % matches.length); return; }
-      if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); complete(matches[highlight] ?? matches[0]); return; }
-      if (event.key === "Escape") { event.preventDefault(); setMention(null); return; }
-    }
   }
 
   const posts: Post[] = messages.map((message) => ({
     id: message.message_id,
     author: message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id,
     time: message.created,
-    body: <div className="chat-text">{message.text}</div>,
+    message,
+    body: <div className="chat-text">{message.author_type === "user" ? message.text : <Markdown text={message.text} />}</div>,
   }));
-
-  const menu = mention && matches.length > 0 ? <ul className="mention-menu">{matches.map((name, index) => <li key={name}>
-    {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
-    <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name); }}>
-      <Avatar name={name} size="sm" />
-      <span className="name">@{name}</span>
-      <span className="hint">{name === "all" ? "every agent in the room" : agents.find((agent) => agent.name === name)?.online ? "online" : "offline"}</span>
-    </button>
-  </li>)}</ul> : null;
 
   return <section className="card chat-main">
     <ChatHeader title={room.name} hash topic={`${agents.length} agent${agents.length === 1 ? "" : "s"} reachable — mention @all or an agent by name to dispatch.`} />
-    <ChatStream posts={posts} streamRef={log} empty={<>Nothing said in <b>#{room.name}</b> yet.</>} />
+    <ChatStream posts={posts} streamRef={log} onThread={onThread}
+      empty={<>Nothing said in <b>#{room.name}</b> yet.</>} />
     <div><ErrorBanner value={error} />
-      <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={input} extra={menu}
-        onCaret={trackCaret} onKeyDown={keyDown} onBlur={() => setMention(null)}
+      <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={mentions.input} extra={mentions.menu(text, setText)}
+        onCaret={mentions.trackCaret} onKeyDown={(event) => mentions.keyDown(event, text, setText)} onBlur={mentions.close}
         placeholder={`Message #${room.name}`}
         hint={<><b>@</b> mentions · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>} />
     </div>
   </section>;
 }
 
+/** Slack's right-hand thread panel: the parent message, its replies, its own composer. */
+function ThreadPanel({ threadId, agents, onClose }: { threadId: string; agents: Agent[]; onClose: () => void }) {
+  const [text, setText] = useState("");
+  const log = useRef<HTMLDivElement | null>(null);
+  const mentions = useMentions(agents);
+  mentions.useCaretRestore(text);
+  const { state, setState, loaded, error, setError } = useStream(`/threads/${threadId}/messages`);
+  const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
+
+  async function send() {
+    if (!text.trim()) return;
+    try {
+      setError(null);
+      // One route for both kinds: a room thread dispatches by mention, a direct one
+      // to its own agent. The panel does not need to know which.
+      await api.post(`/threads/${threadId}/messages`, { text });
+      setText(""); mentions.close();
+      setState((current) => ({ ...current, items: [...current.items, { message_id: `pending-${Date.now()}`, author_type: "user", author_id: "", text, created: Date.now() / 1000 }] }));
+    } catch (exception) { setError(exception); }
+  }
+
+  const author = (message: Message) => message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id;
+  const body = (message: Message) => <div className="chat-text">{message.author_type === "user" ? message.text : <Markdown text={message.text} />}</div>;
+  const posts: Post[] = state.items.map((message) => ({
+    id: message.message_id, author: author(message), time: message.created, body: body(message),
+  }));
+
+  return <aside className="card thread-panel">
+    <div className="chat-header">
+      <div><h2>Thread</h2><p className="topic">{state.thread?.status === "compacted" ? "Archived — the next reply revives it from the agent's own summary." : "Its own Pi session, separate from the main stream."}</p></div>
+      <button className="sm" onClick={onClose} aria-label="Close thread">✕</button>
+    </div>
+    {state.parent && <div className="thread-parent">
+      <div className="chat-meta"><span className="chat-author">{author(state.parent)}</span><span className="chat-time">{clockTime(state.parent.created)}</span></div>
+      {body(state.parent)}
+    </div>}
+    <ChatStream posts={posts} streamRef={log} empty={loaded ? "No replies yet." : "Loading…"} />
+    <div><ErrorBanner value={error} />
+      <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={mentions.input} extra={mentions.menu(text, setText)}
+        onCaret={mentions.trackCaret} onKeyDown={(event) => mentions.keyDown(event, text, setText)} onBlur={mentions.close}
+        placeholder="Reply in thread" hint={<><b>@</b> mentions · <b>Enter</b> sends</>} />
+    </div>
+  </aside>;
+}
+
 function Chat({ manage }: { manage: (agentId: string) => void }) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [target, setTarget] = useState<ChatTarget | null>(null);
+  const [thread, setThread] = useState("");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
@@ -412,13 +484,22 @@ function Chat({ manage }: { manage: (agentId: string) => void }) {
     return () => { live = false; clearInterval(timer); };
   }, []);
 
+  // Opening a thread creates it if the message does not have one yet, exactly as
+  // "reply in thread" does in Slack.
+  async function openThread(message: Message) {
+    try {
+      const opened = message.thread ?? await api.post<Thread>(`/messages/${message.message_id}/threads`);
+      setThread(opened.thread_id);
+    } catch (exception) { setError(exception); }
+  }
+
   async function createRoom() {
     const name = prompt("Room name");
     if (!name) return;
     try {
       const created = await api.post<Room>("/rooms", { name });
       setRooms((current) => [...current, created]);
-      setTarget({ kind: "room", id: created.room_id });
+      setTarget({ kind: "room", id: created.room_id }); setThread("");
     } catch (exception) { setError(exception); }
   }
 
@@ -428,20 +509,21 @@ function Chat({ manage }: { manage: (agentId: string) => void }) {
   const activeRoom = target?.kind === "room" ? rooms.find((item) => item.room_id === target.id) ?? null : null;
   const activeAgent = target?.kind === "agent" ? agents.find((item) => item.agent_id === target.id) ?? null : null;
 
-  return <section><div className="page-head"><div><h1>Chat</h1><div className="sub">Rooms relay between agents with @all or @agent-name; picking an agent opens a direct conversation with just that one.</div></div><button onClick={() => void createRoom()}>New room</button></div><ErrorBanner value={error} />
-    <div className="chat-shell">
+  return <section><div className="page-head"><div><h1>Chat</h1><div className="sub">Rooms relay between agents with @all or @agent-name; an agent has its own direct messages. Any message can carry a thread, which is its own Pi session.</div></div><button onClick={() => void createRoom()}>New room</button></div><ErrorBanner value={error} />
+    <div className={`chat-shell ${thread ? "with-thread" : ""}`}>
       <aside className="card chat-rail">
         {rooms.length + agents.length > SEARCHABLE_AT && <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" />}
         <div className="rail-heading"><span>Rooms</span><span className="count">{shownRooms.length}</span></div>
-        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => setTarget({ kind: "room", id: item.room_id })}><span className="hash">#</span><span className="label">{item.name}</span></button>)}
+        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "room", id: item.room_id }); setThread(""); }}><span className="hash">#</span><span className="label">{item.name}</span></button>)}
         {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}
         <div className="rail-heading"><span>Direct messages</span><span className="count">{shownAgents.length}</span></div>
-        {shownAgents.map((item) => <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => setTarget({ kind: "agent", id: item.agent_id })}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"}`} /><span className="label">{item.name}</span></button>)}
+        {shownAgents.map((item) => <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "agent", id: item.agent_id }); setThread(""); }}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"} ${item.working ? "working" : ""}`} title={item.working ? `${item.name} is thinking` : undefined} /><span className="label">{item.name}</span></button>)}
         {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
-      {activeRoom ? <RoomChat key={activeRoom.room_id} room={activeRoom} agents={agents} />
-        : activeAgent ? <AgentChat key={activeAgent.agent_id} agent={activeAgent} heading={activeAgent.name} action={<button className="sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>} />
+      {activeRoom ? <RoomChat key={activeRoom.room_id} room={activeRoom} agents={agents} onThread={openThread} />
+        : activeAgent ? <AgentChat key={activeAgent.agent_id} agent={activeAgent} onThread={openThread} action={<button className="sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>} />
         : <div className="card chat-main"><div className="chat-blank">Pick a room or an agent on the left to start talking.</div></div>}
+      {thread && <ThreadPanel key={thread} threadId={thread} agents={agents} onClose={() => setThread("")} />}
     </div>
   </section>;
 }
