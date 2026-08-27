@@ -918,6 +918,18 @@ label.btn { display: inline-flex; width: auto; margin: 0; color: var(--text); }
 .cron-next { display: grid; gap: 1px; justify-items: end; text-align: right; min-width: 120px; }
 .cron-next b { font-size: 15px; }
 .cron-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+/* The trigger leads the row: it is the one action here that does something right now,
+   and it must not read the same as Edit sitting next to it. */
+.run-now { border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.run-now:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+.run-now.live { border-color: var(--warn); color: var(--warn); opacity: 1; }
+.run-now.live::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px;
+  border-radius: 50%; background: currentColor; animation: cron-pulse 1.2s ease-in-out infinite;
+}
+@keyframes cron-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .run-now.live::before { animation: none; } }
 .cron-task.paused { opacity: 0.72; }
 
 .cron-meta {

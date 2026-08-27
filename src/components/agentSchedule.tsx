@@ -8,6 +8,8 @@ type CronTask = {
   id: string; name: string; description: string; schedule: string; skills: string[];
   starts_at: number | null; ends_at: number | null; enabled: boolean;
   next_run_at: number | null; last_success: Run | null; last_failure: Run | null;
+  // What the agent's cron lane is doing with this task at the moment it answered.
+  running?: boolean; waiting?: boolean;
 };
 type Draft = { name: string; description: string; schedule: string; skills: string[]; starts_at: string; ends_at: string; enabled: boolean };
 
@@ -203,7 +205,13 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
   }
   // A running task writes its outcome to history rather than replying, so the list polls.
   // The installed skills are read once: every poll here is an RPC to the agent itself.
-  useEffect(() => { void load(); const timer = setInterval(load, 5_000); return () => clearInterval(timer); }, [agent.agent_id, agent.online, supported]);
+  const live = tasks.some((task) => task.running || task.waiting);
+  useEffect(() => {
+    void load();
+    // A run in flight is worth watching closely; an idle schedule is not.
+    const timer = setInterval(load, live ? 2_000 : 5_000);
+    return () => clearInterval(timer);
+  }, [agent.agent_id, agent.online, supported, live]);
   useEffect(() => {
     if (!agent.online || !supported) return;
     void api.get<{ items: { name: string }[] }>(`/agents/${agent.agent_id}/skills`)
@@ -238,7 +246,9 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
     setBusy(true);
     try {
       const result = await api.post<{ started: boolean; queued: boolean }>(`/agents/${agent.agent_id}/crontab/${task.id}/run`);
-      setNote(result.queued ? `"${task.name}" is queued — the cron lane is busy.` : `"${task.name}" is running.`);
+      setNote(result.queued
+        ? `“${task.name}” is queued — the agent's cron lane is busy. It starts as soon as a slot frees.`
+        : `“${task.name}” started. It runs silently; the result lands in its history.`);
       setError(null);
       await load();
     } catch (exception) { setError(exception); }
@@ -270,7 +280,9 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
         <div className="cron-task-head">
           <div className="cron-title">
             <b>{task.name}</b>
-            {!task.enabled && <span className="badge OFFLINE">PAUSED</span>}
+            {task.running && <span className="badge RUNNING">RUNNING</span>}
+            {task.waiting && <span className="badge QUEUED">QUEUED</span>}
+            {!task.enabled && !task.running && !task.waiting && <span className="badge OFFLINE">PAUSED</span>}
             {task.last_failure && !task.last_success && <span className="badge FAILED">FAILING</span>}
             <div className="muted small">{task.description || "No instructions"}</div>
           </div>
@@ -280,7 +292,12 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
             {task.enabled && task.next_run_at && <span className="muted small">{formatTime(task.next_run_at)}</span>}
           </div>
           <div className="row cron-actions">
-            <button className="sm" onClick={() => runNow(task)} disabled={busy}>Run now</button>
+            <button
+              className={`sm run-now ${task.running || task.waiting ? "live" : ""}`}
+              onClick={() => runNow(task)}
+              disabled={busy || task.running || task.waiting}
+              title="Run this task immediately, whatever its schedule says"
+            >{task.running ? "Running…" : task.waiting ? "Queued…" : "▶ Run now"}</button>
             <button className="sm" onClick={() => edit(task)}>Edit</button>
             <button className="sm" onClick={() => act(api.put(`/agents/${agent.agent_id}/crontab/${task.id}`, { ...taskBody(task), enabled: !task.enabled }))} disabled={busy}>{task.enabled ? "Pause" : "Resume"}</button>
             <button className="sm danger" onClick={() => act(api.del(`/agents/${agent.agent_id}/crontab/${task.id}`))} disabled={busy}>Delete</button>
