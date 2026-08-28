@@ -1040,3 +1040,7 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 
 /* With the card supplying the title, the panel's row carries only its button. */
 .schedule-head.compact { justify-content: flex-end; }
+
+/* Turning a memory into an account article: the form opens inside the row it belongs
+   to, so the text being promoted stays in front of whoever is titling it. */
+.promote-form { margin-top: 10px; display: grid; gap: 8px; }

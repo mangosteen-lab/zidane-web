@@ -325,12 +325,22 @@ function AgentChat({ agent, action, onThread }: { agent: Agent; action?: ReactNo
   </section>;
 }
 
+/** A title for an article made from a memory: its first line, without the markdown. */
+function titleFromMemory(text: string) {
+  return (text.trim().split("\n")[0] || "Memory").replace(/^#+\s*/, "").replace(/\s+/g, " ").slice(0, 200);
+}
+
 function AgentMemory({ agent }: { agent: Agent }) {
   const [items, setItems] = useState<Memory[]>([]);
   const [query, setQuery] = useState("");
   const [text, setText] = useState("");
   const [tags, setTags] = useState("");
   const [sensitivity, setSensitivity] = useState("normal");
+  // A memory being turned into an account article, and the title it will carry.
+  const [promoting, setPromoting] = useState<Memory | null>(null);
+  const [title, setTitle] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   async function load() {
     try { setItems((await api.get<{items: Memory[]}>(`/agents/${agent.agent_id}/memories?query=${encodeURIComponent(query)}`)).items); }
@@ -343,9 +353,61 @@ function AgentMemory({ agent }: { agent: Agent }) {
       setText(""); setTags(""); await load();
     } catch (exception) { setError(exception); }
   }
+  /**
+   * Copy a memory up to the account as a knowledge article.
+   *
+   * Memory is what an agent writes for itself and nothing else can read; knowledge is
+   * account-owned and syncs to whichever agents may see it. This is the one crossing
+   * between them, so it is deliberate and titled by hand rather than automatic. The
+   * memory stays where it is — the agent goes on using it.
+   */
+  async function promote() {
+    if (!promoting) return;
+    setBusy(true);
+    try {
+      setError(null);
+      const article = await api.post<Article>("/knowledge", {
+        name: title.trim(),
+        description: `From ${agent.name}'s memory`,
+        tags: promoting.tags,
+        content: promoting.text,
+        // Shared with the agent that wrote it until it is widened in Resources.
+        visibility: "selected",
+        agent_ids: [agent.agent_id],
+      });
+      setNote(`Saved “${article.name}” to account knowledge, shared with ${agent.name}. Widen it in Resources.`);
+      setPromoting(null);
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
   return <div className="stack"><ErrorBanner value={error} />
+    {note && <div className="banner ok spread"><span>{note}</span><button className="sm link" onClick={() => setNote("")}>Dismiss</button></div>}
     <div className="row"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search memory" /><button onClick={load} disabled={!agent.online}>Search</button></div>
-    <div className="memory-list">{items.map((item) => <div className="memory" key={item.id}><div className="spread"><span className="badge">{item.sensitivity}</span><button className="sm danger" onClick={() => api.del(`/agents/${agent.agent_id}/memories/${item.id}`).then(load).catch(setError)}>Forget</button></div><p>{item.text}</p><small>{item.tags.join(" · ") || "No tags"}</small></div>)}{!items.length && <div className="empty">No matching memories.</div>}</div>
+    <div className="memory-list">{items.map((item) => <div className="memory" key={item.id}>
+      <div className="spread">
+        <span className="badge">{item.sensitivity}</span>
+        <div className="row">
+          <button
+            className="sm"
+            onClick={() => { setPromoting(item); setTitle(titleFromMemory(item.text)); setNote(""); }}
+            title="Copy this into account knowledge, where other agents can be given it"
+          >To knowledge</button>
+          <button className="sm danger" onClick={() => api.del(`/agents/${agent.agent_id}/memories/${item.id}`).then(load).catch(setError)}>Forget</button>
+        </div>
+      </div>
+      <p>{item.text}</p>
+      <small>{item.tags.join(" · ") || "No tags"}</small>
+      {promoting?.id === item.id && <div className="subcard promote-form">
+        <label className="field"><span>Article title</span>
+          <input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} autoFocus />
+        </label>
+        <div className="row">
+          <button className="primary" onClick={promote} disabled={busy || !title.trim()}>{busy ? "Saving…" : "Save to knowledge"}</button>
+          <button className="sm" onClick={() => setPromoting(null)}>Cancel</button>
+        </div>
+        <small className="muted">The memory stays on the agent. The article is account-owned, and syncs to the agents it is shared with.</small>
+      </div>}
+    </div>)}{!items.length && <div className="empty">No matching memories.</div>}</div>
     <div className="subcard"><h3>Add memory</h3><textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="Durable non-secret information" /><div className="row"><input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="tags, comma-separated" /><select value={sensitivity} onChange={(event) => setSensitivity(event.target.value)}><option>normal</option><option>private</option><option>restricted</option></select><button onClick={add} disabled={!agent.online || !text.trim()}>Store</button></div></div>
   </div>;
 }
