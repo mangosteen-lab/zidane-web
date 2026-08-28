@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { describeCron, filterSkills, fromLocalInput, relativeTime, toLocalInput } from "../lib/cron";
 
-type AgentTarget = { agent_id: string; name: string; online: boolean; capabilities?: Record<string, unknown> };
+export type AgentTarget = { agent_id: string; name: string; online: boolean; capabilities?: Record<string, unknown> };
+/** What a caller showing several agents at once needs to know without reading the list. */
+export type ScheduleSummary = { total: number; enabled: number; running: number; failing: number };
 type Run = { started_at: number; finished_at: number; duration_ms: number; status: string; output?: string; error?: string };
 type CronTask = {
   id: string; name: string; description: string; schedule: string; skills: string[];
@@ -19,6 +21,15 @@ const BLANK: Draft = { name: "", description: "", schedule: "0 2 * * *", skills:
 const SCHEDULE_HELP = `Standard five-field cron, evaluated in UTC: minute hour day-of-month month day-of-week.
 Examples — "0 2 * * *" every day at 02:00, "*/15 9-17 * * mon-fri" every 15 minutes during weekday office hours, "0 0 1 * *" the first of each month.
 A run that is missed while the agent is offline is not made up: the schedule resumes at its next firing.`;
+
+/**
+ * Scheduled tasks arrived with agent storage version 4; an older agent has no crontab
+ * routes to relay to. Exported so a caller listing every agent can say why a panel is
+ * empty without mounting one per agent first.
+ */
+export function scheduleSupported(agent: AgentTarget) {
+  return Number((agent.capabilities?.agent_storage as { version?: number } | undefined)?.version ?? 0) >= 4;
+}
 
 /** A task as the write routes want it, so pausing does not have to reopen the form. */
 function taskBody(task: CronTask) {
@@ -223,7 +234,12 @@ function TaskForm({ draft, setDraft, skills, onSave, onCancel, saving, editing }
  * Everything here is a relay to the agent: the control plane has no scheduler, so an
  * offline agent means an unreadable list rather than a stale one served from the server.
  */
-export function AgentSchedule({ agent }: { agent: AgentTarget }) {
+export function AgentSchedule({ agent, heading, onSummary }: {
+  agent: AgentTarget;
+  /** Undefined keeps the panel's own title; null drops it, for a caller that titles the card itself. */
+  heading?: ReactNode;
+  onSummary?: (summary: ScheduleSummary) => void;
+}) {
   const [tasks, setTasks] = useState<CronTask[]>([]);
   const [skills, setSkills] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
@@ -232,7 +248,7 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
   const [note, setNote] = useState("");
   const [watching, setWatching] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const supported = Number((agent.capabilities?.agent_storage as { version?: number } | undefined)?.version ?? 0) >= 4;
+  const supported = scheduleSupported(agent);
 
   async function load() {
     if (!agent.online || !supported) return;
@@ -250,6 +266,16 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
     const timer = setInterval(load, live ? 2_000 : 5_000);
     return () => clearInterval(timer);
   }, [agent.agent_id, agent.online, supported, live]);
+  // A caller listing several agents wants the counts in its own header; it reads them
+  // from here rather than polling the same relay a second time.
+  useEffect(() => {
+    onSummary?.({
+      total: tasks.length,
+      enabled: tasks.filter((task) => task.enabled).length,
+      running: tasks.filter((task) => task.running || task.waiting).length,
+      failing: tasks.filter((task) => task.last_failure && !task.last_success).length,
+    });
+  }, [tasks, onSummary]);
   useEffect(() => {
     if (!agent.online || !supported) return;
     void api.get<{ items: { name: string }[] }>(`/agents/${agent.agent_id}/skills`)
@@ -306,8 +332,10 @@ export function AgentSchedule({ agent }: { agent: AgentTarget }) {
   if (!agent.online) return <div className="empty">Scheduled tasks live on the agent. Bring it online to read them.</div>;
 
   return <div className="stack">
-    <div className="spread">
-      <div><h3>Scheduled tasks</h3><div className="muted small">Runs silently in a session of its own, outside the agent's chat capacity. Nothing it produces reaches a conversation.</div></div>
+    <div className={`spread schedule-head${heading === null ? " compact" : ""}`}>
+      {heading === undefined
+        ? <div><h3>Scheduled tasks</h3><div className="muted small">Runs silently in a session of its own, outside the agent's chat capacity. Nothing it produces reaches a conversation.</div></div>
+        : heading}
       <button onClick={() => { setEditing("new"); setDraft(BLANK); }} disabled={editing === "new"}>New task</button>
     </div>
     <ErrorBanner value={error} />

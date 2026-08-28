@@ -1,6 +1,7 @@
 import { Fragment, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import { AccountSchedule } from "./components/accountSchedule";
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
@@ -1136,9 +1137,9 @@ function App() {
   function navigate(route: string) { setPage(route); location.hash = route; }
   if (!authenticated) return <Login ready={() => setAuthenticated(true)} />;
   const agentRoute = /^agents\/([^/]+)\/([^/]+)$/.exec(page);
-  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, state: <Resources />, account: <Account /> };
+  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, state: <Resources />, schedule: <AccountSchedule manage={(agentId) => navigate(`agents/${agentId}/schedule`)} />, account: <Account /> };
   const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} /> : pages[page] ?? pages.fleet;
-  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["state", "Resources"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
+  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["state", "Resources"], ["schedule", "Schedule"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

@@ -1018,3 +1018,25 @@ small.bad { color: var(--fail); }
 }
 
 label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+
+/* ------------------------------------------------- schedule, whole fleet */
+
+/* One card per agent, each holding the same panel the agent page shows. The card header
+   doubles as the panel's title row, so the new-task button lands beside the agent it
+   belongs to rather than at the top of a page that spans several. */
+.fleet-schedule-card { padding: 14px 16px; }
+.fleet-schedule-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0; }
+.fleet-schedule-head .push { margin-left: auto; }
+
+.agent-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; height: auto; color: var(--text); }
+.agent-toggle b { font-size: 15px; letter-spacing: -0.01em; }
+.agent-toggle:disabled { opacity: 1; cursor: default; }
+.agent-toggle .chevron { color: var(--muted); font-size: 11px; width: 10px; }
+.agent-toggle:disabled .chevron { visibility: hidden; }
+
+/* A count of what is running is the one number worth colouring: it is the only one that
+   changes on its own while the page is open. */
+.live-count { color: var(--warn); }
+
+/* With the card supplying the title, the panel's row carries only its button. */
+.schedule-head.compact { justify-content: flex-end; }
