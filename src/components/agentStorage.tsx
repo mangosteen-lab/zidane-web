@@ -54,6 +54,8 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
   const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState("");
+  const [publishing, setPublishing] = useState("");
   const available = agent.online && storageSupported(agent);
   async function load() {
     try {
@@ -87,6 +89,34 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
       setEditing(null); await load();
     } catch (exception) { setError(exception); }
   }
+  /**
+   * Copy a skill the agent wrote up to the account, or push its edits back.
+   *
+   * Which of the two it is follows from the id the skill carries, so the button says
+   * the same thing either way and the answer comes back with what happened. A new
+   * account skill is shared with this agent alone until it is widened in Resources.
+   */
+  async function publish(item: AgentSkill) {
+    const returning = item.source.scope === "account";
+    const question = returning
+      ? `“${item.name}” came from the account. Push this agent’s version back over it? Every agent that imported it gets this version.`
+      : `Copy “${item.name}” to the account? It starts out shared with ${agent.name} only.`;
+    if (!confirm(question)) return;
+    setPublishing(item.skill_id);
+    try {
+      setError(null);
+      const result = await api.post<{ name: string; outcome: string; linked: boolean }>(
+        `/agents/${agent.agent_id}/skills/${item.skill_id}/publish`,
+      );
+      setNotice(result.outcome === "updated"
+        ? `“${result.name}” updated in the account.`
+        : `“${result.name}” copied to the account, shared with ${agent.name}.`
+          + (result.linked ? "" : " This agent could not be told which account skill it now is; run an account sync to link them."));
+      await load();
+    } catch (exception) { setError(exception); }
+    finally { setPublishing(""); }
+  }
+
   async function remove(item: AgentSkill) {
     if (!confirm(`Delete skill “${item.name}” from ${agent.name}?`)) return;
     try { await api.del(`/agents/${agent.agent_id}/skills/${item.skill_id}`); await load(); }
@@ -94,7 +124,8 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
   }
   if (editing) return <div className="stack"><div className="section-head"><div><h2>{editing === "new" ? "New skill" : `Edit ${editing.name}`}</h2><p className="muted small">The Markdown file is stored under the agent’s local skills directory and is loaded by new Pi sessions.</p></div><div className="row"><button className="primary" onClick={save} disabled={!available || !name.trim() || !content.trim()}>Save skill</button><button onClick={() => setEditing(null)}>Cancel</button></div></div><ErrorBanner value={error} /><div className="field"><label>Display name</label><input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></div><div className="field"><label>SKILL.md</label><textarea className="code-editor" rows={24} value={content} onChange={(event) => setContent(event.target.value)} /></div></div>;
   return <div className="stack"><div className="section-head"><div><h2>Skills</h2><p className="muted small">All Markdown skills discovered in {agent.name}’s local skill directory.</p></div><div className="row"><button onClick={load} disabled={!available}>Refresh</button><button className="primary" onClick={() => void begin()} disabled={!available}>+ New skill</button></div></div><ErrorBanner value={error} />
-    <div>{items.map((item) => <div className="resource-row" key={item.skill_id}><div><div className="row"><b>{item.name}</b><SourceBadge source={item.source} /></div><div className="muted small">Updated {formatTime(item.updated_at)} · {item.size_bytes.toLocaleString()} bytes</div></div><div className="row actions"><button className="sm" onClick={() => void begin(item)} disabled={!available}>Edit</button><button className="sm danger" onClick={() => void remove(item)} disabled={!available}>Delete</button></div></div>)}{available && !items.length && <div className="empty"><b>No skills installed.</b><div>Create a Markdown skill, or import one from the account.</div></div>}</div>
+    {notice && <div className="banner ok spread"><span>{notice}</span><button className="sm link" onClick={() => setNotice("")}>Dismiss</button></div>}
+    <div>{items.map((item) => <div className="resource-row" key={item.skill_id}><div><div className="row"><b>{item.name}</b><SourceBadge source={item.source} /></div><div className="muted small">Updated {formatTime(item.updated_at)} · {item.size_bytes.toLocaleString()} bytes</div></div><div className="row actions"><button className="sm" onClick={() => void publish(item)} disabled={!available || Boolean(publishing)} title={item.source.scope === "account" ? "Push this agent’s version back to the account skill it came from" : "Copy this skill to the account, where other agents can import it"}>{publishing === item.skill_id ? "Publishing…" : item.source.scope === "account" ? "Push to account" : "Publish to account"}</button><button className="sm" onClick={() => void begin(item)} disabled={!available}>Edit</button><button className="sm danger" onClick={() => void remove(item)} disabled={!available}>Delete</button></div></div>)}{available && !items.length && <div className="empty"><b>No skills installed.</b><div>Create a Markdown skill, or import one from the account.</div></div>}</div>
   </div>;
 }
 

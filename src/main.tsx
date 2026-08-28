@@ -954,13 +954,20 @@ function SkillRepositoryPanel({ skills, maps, articles, reload }: { skills: numb
     const result = await api.post<PullResult>("/account/import", { branch: pullBranch });
     reload(); await load();
     const unset = [...new Set(result.items.flatMap((item) => item.unset_secrets ?? []))];
+    // A skipped item is in neither count, so without this the branch would look like it
+    // imported cleanly while something on it was quietly left behind.
+    const skipped = result.items.filter((item) => item.outcome === "conflict").map((item) => item.name);
     const describe = (part: PullCounts) => `${part.created} added, ${part.updated} updated`;
+    const notes = [
+      skipped.length ? `Skipped, a different ${skipped.length === 1 ? "item" : "items"} here already owns the name: ${skipped.join(", ")}` : "",
+      unset.length ? `Secret values still to set: ${unset.join(", ")}` : "",
+    ].filter(Boolean);
     return {
       kind: "pull", branch: result.branch,
       skills: describe(result.counts.skills),
       configs: describe(result.counts.config_maps),
       knowledge: describe(result.counts.knowledge),
-      note: unset.length ? `Secret values still to set: ${unset.join(", ")}` : undefined,
+      note: notes.join(" · ") || undefined,
     };
   });
 
