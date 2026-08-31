@@ -72,6 +72,35 @@ describe("Fleet", () => {
     expect(syncButtons()[0].disabled).toBe(false);
   });
 
+  it("syncs every reachable agent at once, and skips the ones that cannot take it", async () => {
+    vi.mocked(api.post).mockResolvedValue({ skills: {}, configs: {}, knowledge: { count: 0 } });
+    await mount();
+    const all = [...host.querySelectorAll("button")].find((node) => node.textContent?.includes("Sync all"))!;
+    expect(all.title).toContain("1 reachable agent");
+    await act(async () => { all.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+    // The offline agent and the too-old one are not asked; nothing is dispatched at them.
+    expect(vi.mocked(api.post).mock.calls.map(([path]) => path)).toEqual(["/agents/jeff/account-sync"]);
+  });
+
+  it("names the agents a fleet-wide sync could not reach", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") return { items: [agent("jeff"), agent("cem")] };
+      throw new Error(`unexpected ${path}`);
+    });
+    vi.mocked(api.post).mockImplementation(async (path: string) => {
+      if (path === "/agents/cem/account-sync") throw new Error("agent is not connected");
+      return { skills: {}, configs: {}, knowledge: { count: 0 } };
+    });
+    await mount();
+    const all = [...host.querySelectorAll("button")].find((node) => node.textContent?.includes("Sync all"))!;
+    await act(async () => { all.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+    // The one that worked is not reported as a failure, and the one that failed is named.
+    expect(host.textContent).toContain("cem: agent is not connected");
+    expect(host.textContent).not.toContain("jeff:");
+  });
+
   it("does not blame the page when one agent's sync fails", async () => {
     vi.mocked(api.post).mockRejectedValue(new Error("agent is not connected"));
     await mount();

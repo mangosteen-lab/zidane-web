@@ -1619,7 +1619,9 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
   const [agents, setAgents] = useState<Agent[]>([]);
   const [query, setQuery] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const [syncing, setSyncing] = useState("");
+  // Which agents have a sync in flight: a fleet-wide sync spins every row it touches,
+  // and each stops on its own as that agent answers.
+  const [syncing, setSyncing] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
   // An action that failed is not a page that failed to load, and should not claim to be.
   const [actionError, setActionError] = useState<unknown>(null);
@@ -1631,18 +1633,38 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
   useEffect(() => { void load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, []);
 
   /**
-   * Push the account's resources at one agent, from the row it belongs to.
+   * Push the account's resources at one agent or at all of them.
    *
    * The same request the agent's own Resources panel makes — this is the shortcut, not a
    * second implementation. It is here because the account is where skills and config maps
    * are edited, and afterwards the question is always "and now get it onto that agent".
+   *
+   * One agent is reported in full, because there is room to. Several are reported as a
+   * count: nobody reads four sentences of added/updated/removed, and what they want to
+   * know is whether any of it failed — which is said separately, and named.
    */
-  async function sync(agent: Agent) {
-    setSyncing(agent.agent_id);
+  async function sync(targets: Agent[]) {
+    if (!targets.length || syncing.length) return;
+    setSyncing(targets.map((agent) => agent.agent_id));
     setActionError(null);
-    try { toast(<><b>{agent.name}</b> synced. {await syncFromAccount(agent.agent_id)}</>); }
-    catch (exception) { setActionError(exception); }
-    finally { setSyncing(""); }
+    const outcomes = await Promise.all(targets.map(async (agent) => {
+      try { return { agent, summary: await syncFromAccount(agent.agent_id) }; }
+      catch (exception) { return { agent, failure: exception }; }
+      // Each row stops spinning when its own agent answers, not when the slowest does.
+      finally { setSyncing((current) => current.filter((id) => id !== agent.agent_id)); }
+    }));
+    const done = outcomes.filter((item) => "summary" in item);
+    const failed = outcomes.filter((item) => "failure" in item);
+    if (done.length === 1 && outcomes.length === 1) {
+      toast(<><b>{done[0].agent.name}</b> synced. {done[0].summary}</>);
+    } else if (done.length) {
+      toast(`${plural(done.length, "agent")} synced from the account.`);
+    }
+    if (failed.length) {
+      setActionError(new globalThis.Error(failed
+        .map((item) => `${item.agent.name}: ${errorMessage(item.failure)}`)
+        .join(" · ")));
+    }
   }
 
   /** Why a sync is not on offer, in the words the agent page uses. */
@@ -1651,6 +1673,8 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
     if (!storageSupported(agent)) return `${agent.name} is too old to accept an account sync. Update and reconnect it.`;
     return "";
   }
+
+  const reachable = agents.filter((agent) => !syncBlocked(agent));
 
   const needle = query.trim().toLowerCase();
   const shown = agents.filter((agent) => !needle
@@ -1662,7 +1686,20 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
     <PageHeader
       title="Agents"
       description="Every agent registered to this account: its health, the model it runs, and the work it is doing."
-      actions={<button className="btn-secondary btn-icon" onClick={() => void load()} title="Refresh" aria-label="Refresh"><Icon name="refresh" /></button>}
+      actions={<>
+        <button
+          className="btn-secondary"
+          onClick={() => void sync(reachable)}
+          disabled={!reachable.length || Boolean(syncing.length)}
+          title={reachable.length
+            ? `Sync the account's skills, config maps and knowledge to all ${plural(reachable.length, "reachable agent")}. ${SYNC_HELP}`
+            : "No agent is online and current enough to accept a sync."}
+        >
+          {syncing.length > 1 ? <Spinner /> : <Icon name="download" />}
+          {syncing.length > 1 ? "Syncing…" : "Sync all"}
+        </button>
+        <button className="btn-secondary btn-icon" onClick={() => void load()} title="Refresh" aria-label="Refresh"><Icon name="refresh" /></button>
+      </>}
     />
     <ErrorNotice error={error} retry={() => void load()} title="Unable to load agents." />
     {Boolean(actionError) && <Banner tone="danger" onDismiss={() => setActionError(null)}>{errorMessage(actionError)}</Banner>}
@@ -1708,9 +1745,9 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
                     icon="download"
                     label={`Sync account resources to ${agent.name}`}
                     title={syncBlocked(agent) || SYNC_HELP}
-                    onClick={() => void sync(agent)}
-                    busy={syncing === agent.agent_id}
-                    disabled={Boolean(syncBlocked(agent)) || Boolean(syncing)}
+                    onClick={() => void sync([agent])}
+                    busy={syncing.includes(agent.agent_id)}
+                    disabled={Boolean(syncBlocked(agent)) || Boolean(syncing.length)}
                   />
                   <button className="btn-secondary btn-sm" onClick={() => manage(agent.agent_id)}>Manage</button>
                   <OverflowMenu label={`More actions for ${agent.name}`}>
