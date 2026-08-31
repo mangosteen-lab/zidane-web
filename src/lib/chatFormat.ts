@@ -105,6 +105,19 @@ export function unreadCount(
  * which is the same rule the agent applies. A dollar anywhere else is ordinary text.
  */
 
+/**
+ * The commands every agent has, whatever skills it carries.
+ *
+ * The agent is what resolves them — `commands.mjs` owns the behaviour and the defaults —
+ * and this is only so the composer can offer the names. An agent that grows another one
+ * simply is not completed here until this list catches up, which is the right way round:
+ * a console that guesses at behaviour would be worse than one that offers less.
+ */
+export const BUILT_IN_COMMANDS: { name: string; description: string }[] = [
+  { name: "watch", description: "Check back every few minutes until it is done — $watch [minutes] <what>" },
+  { name: "unwatch", description: "Stop the check-back running on this conversation" },
+];
+
 /** `PR_Fill`, `pr-fill`, and `pr fill` are one name; matching uses this form. */
 export function commandKey(value: string): string {
   return String(value ?? "").trim().toLowerCase().replace(/[\s_]+/g, "-");

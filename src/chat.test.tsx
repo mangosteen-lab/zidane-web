@@ -114,4 +114,14 @@ describe("Chat", () => {
     await act(async () => { option[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
     expect(host.querySelector("textarea")!.value).toBe("$pr-fill ");
   });
+
+  it("offers the built-in commands, which need no skill installed", async () => {
+    await mount({ open: { agentId: "a1" } });
+    const box = await type("$w");
+    await act(async () => {
+      box.setSelectionRange(2, 2);
+      box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["$watch"]);
+  });
 });

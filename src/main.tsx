@@ -15,8 +15,8 @@ import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
-  ChatActivity, clockTime, commandKey, commandToken, conversationTotals, dayLabel,
-  opensNewDay, sameBlock, splitCommand, unreadCount,
+  BUILT_IN_COMMANDS, ChatActivity, clockTime, commandKey, commandToken, conversationTotals,
+  dayLabel, opensNewDay, sameBlock, splitCommand, unreadCount,
 } from "./lib/chatFormat";
 import {
   exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatStamp, plural,
@@ -484,7 +484,7 @@ function useSkills(agentIds: string[]) {
   useEffect(() => {
     let live = true;
     const ids = key ? key.split(",") : [];
-    if (!ids.length) { setSkills([]); return; }
+    if (!ids.length) { setSkills(BUILT_IN_COMMANDS); return; }
     void Promise.all(ids.map((id) => api.get<{items: SkillHint[]}>(`/agents/${id}/skills`).catch(() => ({ items: [] }))))
       .then((results) => {
         if (!live) return;
@@ -496,7 +496,9 @@ function useSkills(agentIds: string[]) {
             if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), { name, description: item.description });
           }
         }
-        setSkills([...seen.values()].sort((left, right) => left.name.localeCompare(right.name)));
+        // The built-ins lead: they work on every agent, including one that is offline
+        // and could not be asked what skills it has.
+        setSkills([...BUILT_IN_COMMANDS, ...[...seen.values()].sort((left, right) => left.name.localeCompare(right.name))]);
       });
     return () => { live = false; };
   }, [key]);
