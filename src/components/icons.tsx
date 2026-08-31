@@ -56,6 +56,78 @@ const PATHS: Record<string, ReactNode> = {
     <path d="M8 1.9 14.2 5 8 8.1 1.8 5z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
     <path d="m1.8 8 6.2 3.1L14.2 8M1.8 11l6.2 3.1L14.2 11" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
   </>,
+  refresh: <>
+    <path d="M13.4 7.1a5.5 5.5 0 1 0-.3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M13.7 3.2v3.9h-3.9" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+  </>,
+  edit: <>
+    <path d="M11.1 2.6a1.6 1.6 0 0 1 2.3 2.3l-7 7-3 .7.7-3z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M9.9 3.8 12.2 6.1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+  </>,
+  trash: <>
+    <path d="M2.9 4.4h10.2M6.4 4.4V3.1a1 1 0 0 1 1-1h1.2a1 1 0 0 1 1 1v1.3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <path d="M4.2 4.4v8a1.4 1.4 0 0 0 1.4 1.4h4.8a1.4 1.4 0 0 0 1.4-1.4v-8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M6.6 7v4.1M9.4 7v4.1" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+  </>,
+  pause: <path d="M5.8 3.6v8.8M10.2 3.6v8.8" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />,
+  chevron: <path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
+  down: <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
+  back: <path d="M12.4 8H3.9m0 0 3.4-3.4M3.9 8l3.4 3.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />,
+  warn: <>
+    <path d="M8 2.6 14.3 13H1.7z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M8 6.4v3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="8" cy="11.2" r="0.8" fill="currentColor" />
+  </>,
+  info: <>
+    <circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M8 7.3v4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="8" cy="4.9" r="0.85" fill="currentColor" />
+  </>,
+  user: <>
+    <circle cx="8" cy="5.6" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M2.6 14c0-2.7 2.4-4.4 5.4-4.4s5.4 1.7 5.4 4.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
+  chat: <>
+    <path d="M13.8 8.6c0 2.6-2.6 4.7-5.8 4.7-.7 0-1.4-.1-2-.3l-3.4 1.2 1.1-2.8C2.8 10.5 2.2 9.6 2.2 8.6c0-2.6 2.6-4.7 5.8-4.7s5.8 2.1 5.8 4.7Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </>,
+  sliders: <>
+    <path d="M2.6 4.6h10.8M2.6 11.4h10.8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="6" cy="4.6" r="1.7" fill="var(--surface)" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="10.4" cy="11.4" r="1.7" fill="var(--surface)" stroke="currentColor" strokeWidth="1.3" />
+  </>,
+  book: <>
+    <path d="M2.6 3.4a1 1 0 0 1 1-1h3.1A1.3 1.3 0 0 1 8 3.8v9.4a1.1 1.1 0 0 0-1.1-1H2.6z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M13.4 3.4a1 1 0 0 0-1-1H9.3A1.3 1.3 0 0 0 8 3.8v9.4a1.1 1.1 0 0 1 1.1-1h4.3z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </>,
+  git: <>
+    <circle cx="4.6" cy="4" r="1.9" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="4.6" cy="12.4" r="1.9" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="11.4" cy="6.4" r="1.9" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M4.6 5.9v4.6M9.6 7.6c-.6 1.6-2 2.4-5 2.9" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
+  external: <>
+    <path d="M9.4 2.6h4v4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M13.4 2.6 7.7 8.3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <path d="M11.6 9.7v2.6a1.4 1.4 0 0 1-1.4 1.4H3.7a1.4 1.4 0 0 1-1.4-1.4V5.8a1.4 1.4 0 0 1 1.4-1.4h2.6" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+  </>,
+  lock: <>
+    <rect x="3.2" y="7" width="9.6" height="6.6" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.6 7V5.2a2.4 2.4 0 0 1 4.8 0V7" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
+  eye: <>
+    <path d="M1.6 8S3.9 4.1 8 4.1 14.4 8 14.4 8 12.1 11.9 8 11.9 1.6 8 1.6 8Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <circle cx="8" cy="8" r="1.9" fill="none" stroke="currentColor" strokeWidth="1.3" />
+  </>,
+  download: <>
+    <path d="M8 2.6v7.2m0 0 2.8-2.8M8 9.8 5.2 7" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M2.8 11.4v1a1.4 1.4 0 0 0 1.4 1.4h7.6a1.4 1.4 0 0 0 1.4-1.4v-1" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
+  upload: <>
+    <path d="M8 10.2V3m0 0L5.2 5.8M8 3l2.8 2.8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M2.8 11.4v1a1.4 1.4 0 0 0 1.4 1.4h7.6a1.4 1.4 0 0 0 1.4-1.4v-1" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
+  filter: <path d="M2.4 3.6h11.2l-4.3 5v4.2l-2.6 1.2V8.6z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />,
+  spark: <path d="M8 1.9 9.6 6l4.1 1.6L9.6 9.2 8 13.3 6.4 9.2 2.3 7.6 6.4 6z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />,
   more: <>
     <circle cx="3.4" cy="8" r="1.25" fill="currentColor" />
     <circle cx="8" cy="8" r="1.25" fill="currentColor" />

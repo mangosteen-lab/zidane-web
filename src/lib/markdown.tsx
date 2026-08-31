@@ -189,8 +189,9 @@ function CodeBlock({ language, content }: { language: string; content: string })
     <div className="code-bar">
       <span className="code-language">{language || "text"}</span>
       <button
-        className={`sm link code-copy${copied ? " done" : ""}`}
+        className={`btn-ghost btn-sm code-copy${copied ? " done" : ""}`}
         onClick={() => void copy(content)}
+        title={copied ? "Copied" : "Copy this code block"}
         aria-label="Copy this code block"
       >{copied ? "Copied" : "Copy"}</button>
     </div>

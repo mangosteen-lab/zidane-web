@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Icon } from "./icons";
+import { Icon, IconName } from "./icons";
+import { useToast } from "./toast";
 
 /**
  * Copy to the clipboard, and remember for a moment that it worked.
@@ -26,57 +27,114 @@ export function useCopy(): { copied: boolean; copy: (value: string) => Promise<v
 /**
  * Copy a value, and say so.
  *
- * A copy control that gives nothing back leaves you pressing it twice to be sure, so the
- * icon turns into a tick and a flag announces the result to a screen reader. The flag is
- * positioned out of flow: feedback that resizes the button moves whatever sits beside it.
+ * The icon turns into a tick, a toast confirms it for anyone looking elsewhere, and a
+ * live region announces it to a screen reader. The button's own width never changes:
+ * feedback that resizes a control moves whatever sits beside it.
  */
-export function CopyButton({ value, label, text }: { value: string; label: string; text?: string }) {
+export function CopyButton({ value, label, text, size = "sm" }: {
+  value: string; label: string; text?: string; size?: "sm" | "md";
+}) {
   const { copied, copy } = useCopy();
-  return <span className="copy-wrap">
-    <button
-      type="button"
-      className={`sm copy-button${copied ? " copied" : ""}${text ? "" : " icon-only"}`}
-      onClick={() => void copy(value)}
-      title={copied ? "Copied" : `Copy ${label}`}
-      aria-label={`Copy ${label}`}
-    >
-      <Icon name={copied ? "check" : "copy"} />
-      {text && <span>{copied ? "Copied" : text}</span>}
-    </button>
-    {copied && !text && <span className="copy-flag" role="status">Copied</span>}
+  const toast = useToast();
+  return <button
+    type="button"
+    className={`btn-ghost${size === "sm" ? " btn-sm" : ""} copy-button${copied ? " copied" : ""}${text ? "" : " btn-icon"}`}
+    onClick={() => void copy(value).then(() => toast("Copied"))}
+    title={copied ? "Copied" : `Copy ${label}`}
+    aria-label={`Copy ${label}`}
+  >
+    <Icon name={copied ? "check" : "copy"} />
+    {text && <span>{copied ? "Copied" : text}</span>}
     <span className="sr-only" role="status">{copied ? `${label} copied` : ""}</span>
+  </button>;
+}
+
+/** A technical identifier: monospace, truncated to its line, and copyable. */
+export function CopyableId({ value, label, title }: { value: string; label: string; title?: string }) {
+  return <span className="copy-id">
+    <code className="mono ellipsis" title={title ?? value}>{value}</code>
+    <CopyButton value={value} label={label} />
   </span>;
+}
+
+/**
+ * An icon-only control.
+ *
+ * Always labelled: the tooltip and the accessible name come from the same string, so
+ * one cannot be added without the other.
+ */
+export function IconButton({ icon, label, onClick, disabled, variant = "ghost", active, className }: {
+  icon: IconName; label: string; onClick: () => void; disabled?: boolean;
+  variant?: "ghost" | "secondary"; active?: boolean; className?: string;
+}) {
+  return <button
+    type="button"
+    className={`btn-${variant} btn-icon${active ? " active" : ""}${className ? ` ${className}` : ""}`}
+    onClick={onClick}
+    disabled={disabled}
+    title={label}
+    aria-label={label}
+  ><Icon name={icon} /></button>;
 }
 
 /**
  * The actions that should not sit in the row.
  *
  * Anything destructive lives behind this: a row of equal buttons makes the irreversible
- * one as easy to hit as the rest. Escape and a click away both close it, and opening it
- * moves focus inside so the menu can be worked from the keyboard.
+ * one as easy to hit as the rest. It works from the keyboard the way a menu is expected
+ * to — arrows move, Escape closes and returns focus, a click away dismisses it.
  */
-export function OverflowMenu({ label = "More actions", children }: { label?: string; children: ReactNode }) {
+export function OverflowMenu({ label = "More actions", children, align = "right" }: {
+  label?: string; children: ReactNode; align?: "left" | "right";
+}) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
-    box.current?.querySelector<HTMLButtonElement>(".menu button")?.focus();
+    const items = () => [...(box.current?.querySelectorAll<HTMLButtonElement>(".menu button:not([disabled])") ?? [])];
+    items()[0]?.focus();
     const away = (event: MouseEvent) => { if (box.current && !box.current.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setOpen(false); trigger.current?.focus(); return; }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const nodes = items();
+      if (!nodes.length) return;
+      event.preventDefault();
+      const at = nodes.indexOf(document.activeElement as HTMLButtonElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      nodes[(at + step + nodes.length) % nodes.length].focus();
+    };
     document.addEventListener("mousedown", away);
-    document.addEventListener("keydown", escape);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", escape); };
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", key); };
   }, [open]);
+
   return <div className="menu-wrap" ref={box}>
     <button
       type="button"
-      className="sm icon-only"
+      ref={trigger}
+      className={`btn-ghost btn-icon${open ? " active" : ""}`}
       aria-haspopup="menu"
       aria-expanded={open}
       aria-label={label}
       title={label}
       onClick={() => setOpen(!open)}
     ><Icon name="more" /></button>
-    {open && <div className="menu" role="menu" onClick={() => setOpen(false)}>{children}</div>}
+    {open && <div className={`menu menu-${align}`} role="menu" onClick={() => setOpen(false)}>{children}</div>}
   </div>;
+}
+
+/** One line in an overflow menu, with its glyph so the list scans as fast as a toolbar. */
+export function MenuItem({ icon, children, onClick, danger, disabled }: {
+  icon?: IconName; children: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean;
+}) {
+  return <button
+    type="button"
+    role="menuitem"
+    className={`menu-item${danger ? " danger" : ""}`}
+    onClick={onClick}
+    disabled={disabled}
+  >{icon && <Icon name={icon} />}<span>{children}</span></button>;
 }

@@ -1,8 +1,9 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSchedule, AgentTarget, ScheduleSummary, scheduleSupported } from "./agentSchedule";
 import { api } from "../lib/api";
-import { Icon, IconName } from "./icons";
-import { avatarTone, initials } from "../lib/chatFormat";
+import { Icon } from "./icons";
+import { Avatar, Card, EmptyState, ErrorNotice, Metric, PageHeader, StatusBadge } from "./ui";
+import { plural } from "../lib/format";
 
 type FleetAgent = AgentTarget & { description?: string; agent_version?: string };
 
@@ -27,33 +28,17 @@ function unreadableReason(agent: FleetAgent): string | null {
   return null;
 }
 
-function ErrorBanner({ value }: { value: unknown }) {
-  const message = value instanceof globalThis.Error ? value.message : String(value ?? "");
-  return value ? <div className="banner error">{message}</div> : null;
-}
-
 /** The counts, once they are known — a collapsed card keeps the last ones it was told. */
 function summaryLine(summary: ScheduleSummary | undefined): ReactNode {
   if (!summary) return <span className="muted small">Loading…</span>;
   if (!summary.total) return <span className="muted small">No tasks</span>;
   const paused = summary.total - summary.enabled;
   return <span className="muted small agent-counts">
-    {summary.total} task{summary.total === 1 ? "" : "s"}
+    {plural(summary.total, "task")}
     {summary.running > 0 && <> · <b className="live-count">{summary.running} running</b></>}
     {paused > 0 && <> · {paused} paused</>}
-    {summary.failing > 0 && <> · <b className="bad">{summary.failing} failing</b></>}
+    {summary.failing > 0 && <> · <b className="tone-danger">{summary.failing} failing</b></>}
   </span>;
-}
-
-/** One compact counter: what it counts, and the number, with the number leading. */
-function Stat({ label, value, icon, tone }: { label: string; value: number; icon: IconName; tone?: "ok" | "live" }) {
-  return <div className={`stat${tone ? ` ${tone}` : ""}`}>
-    <div className="stat-head">
-      <small>{label}</small>
-      <Icon name={icon} className="stat-icon" />
-    </div>
-    <b>{value}</b>
-  </div>;
 }
 
 /**
@@ -120,27 +105,22 @@ export function AccountSchedule({ manage, resume }: {
     setOpen(Object.fromEntries(readable.map((agent) => [agent.agent_id, value])));
   }
 
-  return <section className="schedule-page">
-    <div className="page-head">
-      <div className="page-head-title">
-        <h1>Schedule</h1>
-        <div className="sub">
-          Every registered agent's scheduled tasks, grouped by agent. Each list is read from the agent
-          itself — runs happen there, silently, outside its chat capacity.
-        </div>
-      </div>
-      <div className="row toolbar">
-        <button className="sm" onClick={load}>Refresh</button>
-        {readable.length > 1 && <button className="sm" onClick={() => setAll(!anyOpen)}>{anyOpen ? "Collapse all" : "Expand all"}</button>}
-      </div>
-    </div>
-    <ErrorBanner value={error} />
+  return <section className="page">
+    <PageHeader
+      title="Schedule"
+      description="Every registered agent's scheduled tasks, grouped by agent. Each list is read from the agent itself — runs happen there, silently, outside its chat capacity."
+      actions={<>
+        {readable.length > 1 && <button className="btn-secondary" onClick={() => setAll(!anyOpen)}>{anyOpen ? "Collapse all" : "Expand all"}</button>}
+        <button className="btn-secondary btn-icon" onClick={load} title="Refresh" aria-label="Refresh"><Icon name="refresh" /></button>
+      </>}
+    />
+    <ErrorNotice error={error} retry={() => void load()} title="Unable to load agents." />
 
     {readable.length > 0 && <div className="stat-grid schedule-stats">
-      <Stat label="Agents" icon="agents" value={agents.length} />
-      <Stat label="Reachable" icon="signal" value={readable.length} tone={readable.length ? "ok" : undefined} />
-      <Stat label="Scheduled" icon="calendar" value={totals.tasks} />
-      <Stat label="Running" icon="pulse" value={totals.running} tone={totals.running ? "live" : undefined} />
+      <Metric label="Agents" icon="agents" value={agents.length} />
+      <Metric label="Reachable" icon="signal" value={readable.length} tone={readable.length ? "ok" : undefined} />
+      <Metric label="Scheduled" icon="calendar" value={totals.tasks} />
+      <Metric label="Running" icon="pulse" value={totals.running} tone={totals.running ? "live" : undefined} />
     </div>}
 
     {ordered.map((agent) => {
@@ -148,25 +128,22 @@ export function AccountSchedule({ manage, resume }: {
       const expanded = !reason && (open[agent.agent_id] ?? true);
       const heading = <div className="fleet-schedule-head grow">
         <button
-          className="link agent-toggle"
+          className="agent-toggle"
           onClick={() => setOpen({ ...open, [agent.agent_id]: !expanded })}
           disabled={Boolean(reason)}
           aria-expanded={expanded}
           title={reason ? undefined : expanded ? "Collapse this agent" : "Expand this agent"}
         >
-          <span className="chevron" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
-          <span className={`chat-avatar sm tone-${avatarTone(agent.name)}`} aria-hidden="true">{initials(agent.name)}</span>
+          <Icon name="chevron" className="chevron" />
+          <Avatar name={agent.name} size="sm" />
           <b>{agent.name}</b>
         </button>
-        <span className={`badge state-pill ${agent.online ? "ONLINE" : "OFFLINE"}`}>
-          <span className={`dot ${agent.online ? "ONLINE" : "OFFLINE"}`} aria-hidden="true" />
-          {agent.online ? "Online" : "Offline"}
-        </span>
+        <StatusBadge tone={agent.online ? "ok" : "neutral"} label={agent.online ? "Online" : "Offline"} />
         {reason ? <span className="muted small">{reason}</span> : summaryLine(summaries[agent.agent_id])}
-        <button className="sm link push" onClick={() => manage(agent.agent_id)}>Open agent →</button>
+        <button className="btn-link push" onClick={() => manage(agent.agent_id)}>Open agent →</button>
       </div>;
 
-      return <div className="card fleet-schedule-card" key={agent.agent_id}>
+      return <Card className="fleet-schedule-card" key={agent.agent_id} as="div">
         {expanded
           ? <AgentSchedule
               agent={agent}
@@ -175,10 +152,16 @@ export function AccountSchedule({ manage, resume }: {
               resume={resume && ((conversationId) => resume(agent.agent_id, conversationId))}
             />
           : <div className="spread schedule-head">{heading}</div>}
-      </div>;
+      </Card>;
     })}
 
-    {loaded && !agents.length && <div className="card"><div className="empty">No agents registered yet. Register one from the Account page, then its schedule shows up here.</div></div>}
-    {!loaded && <div className="card"><div className="empty">Loading agents…</div></div>}
+    {loaded && !agents.length && <Card>
+      <EmptyState
+        icon="agents"
+        title="No agents registered"
+        blurb="Register an agent from the Account page, then its schedule shows up here."
+      />
+    </Card>}
+    {!loaded && <Card><div className="skeleton-list"><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /></div></Card>}
   </section>;
 }

@@ -73,7 +73,8 @@ describe("AccountSchedule", () => {
     expect(cards[0].textContent).toContain("Paused one");
     expect(cards[1].textContent).toContain("Beta digest");
     // Each card carries its own creation button, so a new task is always bound to an agent.
-    expect([...cards[0].querySelectorAll("button")].some((node) => node.textContent === "New task")).toBe(true);
+    // Trimmed, because the button leads with an icon.
+    expect([...cards[0].querySelectorAll("button")].some((node) => node.textContent?.trim() === "New task")).toBe(true);
   });
 
   it("summarises each agent and the fleet without polling the relay twice", async () => {

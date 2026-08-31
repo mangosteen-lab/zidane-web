@@ -23,6 +23,13 @@ It provides:
 
 There are no workflow, scheduler, job, task, or hub screens.
 
+## Design
+
+The console is built from one shared design system — tokens, components, and the rules
+for using them are written down in [docs/ui-style-guide.md](docs/ui-style-guide.md).
+Read it before adding a screen: pages compose `src/components/ui.tsx` and the primitives
+in `src/styles.css` rather than styling themselves.
+
 ## Development
 
 Node.js 22.23 or newer is recommended.

@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { visibleToAgent } from "../lib/scope";
+import { Icon } from "./icons";
+import { MenuItem, OverflowMenu } from "./controls";
+import { useToast } from "./toast";
+import {
+  Badge, Banner, EmptyState, ErrorNotice, Field, SectionHeader, SkeletonList, Tabs, useConfirm,
+} from "./ui";
+import { exactTime, formatAgo, formatBytes, exactBytes } from "../lib/format";
 
 type AgentTarget = { agent_id: string; name: string; online: boolean; capabilities?: Record<string, unknown> };
 type Source = { scope: "agent" | "account" | "legacy" | "manual"; id?: string };
@@ -11,22 +18,23 @@ type AgentConfig = { config_id: string; name: string; title: string; description
 type AgentConfigDetail = Omit<AgentConfig, "keys" | "entry_count"> & { values: Record<string, string> };
 type Entry = { key: string; value: string };
 
-function ErrorBanner({ value }: { value: unknown }) {
-  const message = value instanceof globalThis.Error ? value.message : String(value ?? "");
-  return value ? <div className="banner error">{message}</div> : null;
-}
-
-function formatTime(value?: number) {
-  return value ? new Date(value * (value < 10_000_000_000 ? 1000 : 1)).toLocaleString() : "—";
-}
-
+/** Where a skill on the agent came from, in the words the sync uses. */
 function SourceBadge({ source }: { source: Source }) {
-  return <span className="badge">{source.scope === "account" ? "IMPORTED" : source.scope === "legacy" ? "MIGRATED" : source.scope === "manual" ? "ON DISK" : "AGENT"}</span>;
+  const label = source.scope === "account" ? "Imported"
+    : source.scope === "legacy" ? "Migrated"
+    : source.scope === "manual" ? "On disk" : "Agent";
+  const title = source.scope === "account" ? "Imported from an account skill, and refreshed by a sync"
+    : source.scope === "legacy" ? "Carried over from an older layout"
+    : source.scope === "manual" ? "Placed in the skills directory by hand" : "Written on the agent itself";
+  return <Badge tone={source.scope === "account" ? "info" : "neutral"} title={title}>{label}</Badge>;
 }
 
-/** Config maps and secrets record their origin as a flag rather than a scope. */
+/** Config maps record their origin as a flag rather than a scope. */
 function SyncBadge({ sync }: { sync: boolean }) {
-  return <span className="badge">{sync ? "SYNCED" : "AGENT"}</span>;
+  return <Badge
+    tone={sync ? "info" : "neutral"}
+    title={sync ? "Imported from an account config map" : "Created on the agent itself"}
+  >{sync ? "Synced" : "Agent"}</Badge>;
 }
 
 function storageSupported(agent: AgentTarget) {
@@ -36,8 +44,8 @@ function storageSupported(agent: AgentTarget) {
 }
 
 function StorageNotice({ agent }: { agent: AgentTarget }) {
-  if (!agent.online) return <div className="banner warn">The agent must be online to read or change its local data.</div>;
-  return storageSupported(agent) ? null : <div className="banner warn">Update and reconnect this agent to enable local Skills, Config, and Secrets management.</div>;
+  if (!agent.online) return <Banner tone="warn">The agent must be online to read or change its local data.</Banner>;
+  return storageSupported(agent) ? null : <Banner tone="warn">Update and reconnect this agent to manage its local skills and config maps.</Banner>;
 }
 
 type SyncCounts = { created?: number; updated?: number; removed?: number };
@@ -53,18 +61,23 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
   const [editing, setEditing] = useState<AgentSkillDetail | "new" | null>(null);
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState("");
   const [publishing, setPublishing] = useState("");
+  const toast = useToast();
+  const confirm = useConfirm(setError);
   const available = agent.online && storageSupported(agent);
+
   async function load() {
     try {
       setError(null);
       const next = available ? (await api.get<{items: AgentSkill[]}>(`/agents/${agent.agent_id}/skills`)).items : [];
       setItems(next); onCount(next.length);
     } catch (exception) { setError(exception); }
+    finally { setLoaded(true); }
   }
   useEffect(() => { setEditing(null); void load(); }, [agent.agent_id, available, reload]);
+
   async function begin(item?: AgentSkill) {
     if (!item) {
       setEditing("new");
@@ -87,45 +100,103 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
       if (editing && editing !== "new") await api.put(`/agents/${agent.agent_id}/skills/${editing.skill_id}`, body);
       else await api.post(`/agents/${agent.agent_id}/skills`, body);
       setEditing(null); await load();
+      toast("Skill saved on the agent");
     } catch (exception) { setError(exception); }
   }
   /**
    * Copy a skill the agent wrote up to the account, or push its edits back.
    *
-   * Which of the two it is follows from the id the skill carries, so the button says
+   * Which of the two it is follows from the id the skill carries, so the control says
    * the same thing either way and the answer comes back with what happened. A new
    * account skill is shared with this agent alone until it is widened in Resources.
    */
-  async function publish(item: AgentSkill) {
+  function publish(item: AgentSkill) {
     const returning = item.source.scope === "account";
-    const question = returning
-      ? `“${item.name}” came from the account. Push this agent’s version back over it? Every agent that imported it gets this version.`
-      : `Copy “${item.name}” to the account? It starts out shared with ${agent.name} only.`;
-    if (!confirm(question)) return;
-    setPublishing(item.skill_id);
-    try {
-      setError(null);
-      const result = await api.post<{ name: string; outcome: string; linked: boolean }>(
-        `/agents/${agent.agent_id}/skills/${item.skill_id}/publish`,
-      );
-      setNotice(result.outcome === "updated"
-        ? `“${result.name}” updated in the account.`
-        : `“${result.name}” copied to the account, shared with ${agent.name}.`
-          + (result.linked ? "" : " This agent could not be told which account skill it now is; run an account sync to link them."));
-      await load();
-    } catch (exception) { setError(exception); }
-    finally { setPublishing(""); }
+    confirm.ask({
+      title: returning ? "Push this version to the account?" : "Copy this skill to the account?",
+      name: item.name,
+      confirm: returning ? "Push to account" : "Copy to account",
+      tone: "primary",
+      blurb: returning
+        ? "It came from the account. Every agent that imported it gets this version on its next sync."
+        : `It starts out shared with ${agent.name} only. Widen it in Resources to reach other agents.`,
+      run: async () => {
+        setPublishing(item.skill_id);
+        try {
+          const result = await api.post<{ name: string; outcome: string; linked: boolean }>(
+            `/agents/${agent.agent_id}/skills/${item.skill_id}/publish`,
+          );
+          toast(result.outcome === "updated"
+            ? <>“{result.name}” updated in the account</>
+            : <>“{result.name}” copied to the account{result.linked ? "" : " — run an account sync to link them"}</>);
+          await load();
+        } finally { setPublishing(""); }
+      },
+    });
   }
 
-  async function remove(item: AgentSkill) {
-    if (!confirm(`Delete skill “${item.name}” from ${agent.name}?`)) return;
-    try { await api.del(`/agents/${agent.agent_id}/skills/${item.skill_id}`); await load(); }
-    catch (exception) { setError(exception); }
+  function remove(item: AgentSkill) {
+    confirm.ask({
+      title: "Delete this skill from the agent?", name: item.name, confirm: "Delete skill",
+      blurb: `It is removed from ${agent.name}'s skills directory. An account copy, if it came from one, is untouched. This cannot be undone.`,
+      run: async () => { await api.del(`/agents/${agent.agent_id}/skills/${item.skill_id}`); await load(); toast("Skill deleted"); },
+    });
   }
-  if (editing) return <div className="stack"><div className="section-head"><div><h2>{editing === "new" ? "New skill" : `Edit ${editing.name}`}</h2><p className="muted small">The Markdown file is stored under the agent’s local skills directory and is loaded by new Pi sessions.</p></div><div className="row"><button className="primary" onClick={save} disabled={!available || !name.trim() || !content.trim()}>Save skill</button><button onClick={() => setEditing(null)}>Cancel</button></div></div><ErrorBanner value={error} /><div className="field"><label>Display name</label><input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></div><div className="field"><label>SKILL.md</label><textarea className="code-editor" rows={24} value={content} onChange={(event) => setContent(event.target.value)} /></div></div>;
-  return <div className="stack"><div className="section-head"><div><h2>Skills</h2><p className="muted small">All Markdown skills discovered in {agent.name}’s local skill directory.</p></div><div className="row"><button onClick={load} disabled={!available}>Refresh</button><button className="primary" onClick={() => void begin()} disabled={!available}>+ New skill</button></div></div><ErrorBanner value={error} />
-    {notice && <div className="banner ok spread"><span>{notice}</span><button className="sm link" onClick={() => setNotice("")}>Dismiss</button></div>}
-    <div>{items.map((item) => <div className="resource-row" key={item.skill_id}><div><div className="row"><b>{item.name}</b><SourceBadge source={item.source} /></div><div className="muted small">Updated {formatTime(item.updated_at)} · {item.size_bytes.toLocaleString()} bytes</div></div><div className="row actions"><button className="sm" onClick={() => void publish(item)} disabled={!available || Boolean(publishing)} title={item.source.scope === "account" ? "Push this agent’s version back to the account skill it came from" : "Copy this skill to the account, where other agents can import it"}>{publishing === item.skill_id ? "Publishing…" : item.source.scope === "account" ? "Push to account" : "Publish to account"}</button><button className="sm" onClick={() => void begin(item)} disabled={!available}>Edit</button><button className="sm danger" onClick={() => void remove(item)} disabled={!available}>Delete</button></div></div>)}{available && !items.length && <div className="empty"><b>No skills installed.</b><div>Create a Markdown skill, or import one from the account.</div></div>}</div>
+
+  if (editing) return <div className="stack">
+    <SectionHeader
+      title={editing === "new" ? "New skill" : `Edit ${editing.name}`}
+      description="The Markdown file is stored under the agent’s local skills directory and is loaded by new Pi sessions."
+      actions={<>
+        <button className="btn-secondary" onClick={() => setEditing(null)}>Cancel</button>
+        <button className="btn-primary" onClick={save} disabled={!available || !name.trim() || !content.trim()}>Save skill</button>
+      </>}
+    />
+    <ErrorNotice error={error} />
+    <Field label="Display name"><input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></Field>
+    <Field label="SKILL.md"><textarea className="code-editor" rows={24} value={content} onChange={(event) => setContent(event.target.value)} /></Field>
+    {confirm.dialog}
+  </div>;
+
+  return <div className="stack">
+    <SectionHeader
+      title="Skills"
+      description={`Every Markdown skill in ${agent.name}’s local skill directory, whichever way it got there.`}
+      actions={<>
+        <button className="btn-secondary btn-icon" onClick={load} disabled={!available} title="Refresh" aria-label="Refresh"><Icon name="refresh" /></button>
+        <button className="btn-primary btn-sm" onClick={() => void begin()} disabled={!available}><Icon name="plus" /> New skill</button>
+      </>}
+    />
+    <ErrorNotice error={error} />
+    {!loaded && available ? <SkeletonList />
+      : items.length ? <div className="table-wrap"><table className="data-table stackable">
+        <thead><tr><th>Name</th><th>Source</th><th className="size-column">Size</th><th>Updated</th><th /></tr></thead>
+        <tbody>{items.map((item) => <tr key={item.skill_id}>
+          <td><b>{item.name}</b></td>
+          <td><SourceBadge source={item.source} /></td>
+          <td className="muted nowrap size-column" title={exactBytes(item.size_bytes)}>{formatBytes(item.size_bytes)}</td>
+          <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+          <td className="row-actions"><div className="row">
+            <button className="btn-secondary btn-sm" onClick={() => void begin(item)} disabled={!available}>Edit</button>
+            <OverflowMenu label={`More actions for ${item.name}`}>
+              <MenuItem
+                icon="upload"
+                disabled={!available || Boolean(publishing)}
+                onClick={() => publish(item)}
+              >{publishing === item.skill_id ? "Publishing…" : item.source.scope === "account" ? "Push to account…" : "Publish to account…"}</MenuItem>
+              <MenuItem icon="trash" danger disabled={!available} onClick={() => remove(item)}>Delete skill…</MenuItem>
+            </OverflowMenu>
+          </div></td>
+        </tr>)}</tbody>
+      </table></div>
+      : <EmptyState
+          icon="stack"
+          title="No skills installed"
+          blurb="Write one here, or sync the account skills this agent may see."
+          compact
+          action={available ? <button className="btn-primary btn-sm" onClick={() => void begin()}><Icon name="plus" /> New skill</button> : undefined}
+        />}
+    {confirm.dialog}
   </div>;
 }
 
@@ -148,20 +219,64 @@ function AgentConfigEditor({ agent, initial, saved, cancel }: { agent: AgentTarg
       saved();
     } catch (exception) { setError(exception); }
   }
-  return <div className="stack"><div className="section-head"><div><h2>{initial ? `Edit ${initial.name}` : "New agent config map"}</h2><p className="muted small">Stored and applied locally by {agent.name}.</p></div><div className="row"><button className="primary" onClick={save}>Save config map</button><button onClick={cancel}>Cancel</button></div></div><ErrorBanner value={error} /><div className="field"><label>Folder name</label><input value={name} onChange={(event) => setName(event.target.value)} placeholder="RUNTIME" /><p className="muted small">Letters, digits, <code>_</code>, <code>.</code> and <code>-</code> only &mdash; this is the directory the agent stores it in.</p></div><div className="field"><label>Title</label><input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Human-readable label" /></div><div className="field"><label>Description</label><textarea rows={2} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What this is for" /></div><div className="section-head"><h3>Entries</h3><button className="sm" onClick={() => setEntries((current) => [...current, { key: "", value: "" }])}>+ Add entry</button></div><div className="table-wrap"><table className="entry-table"><thead><tr><th>Key</th><th>Value</th><th /></tr></thead><tbody>{entries.map((entry, index) => <tr key={index}><td><input value={entry.key} onChange={(event) => update(index, { key: event.target.value })} /></td><td><textarea rows={2} value={entry.value} onChange={(event) => update(index, { value: event.target.value })} /></td><td><button className="sm danger" onClick={() => setEntries((current) => current.filter((_, position) => position !== index))}>Remove</button></td></tr>)}</tbody></table></div></div>;
+  return <div className="stack">
+    <SectionHeader
+      title={initial ? `Edit ${initial.name}` : "New agent config map"}
+      description={`Stored and applied locally by ${agent.name}.`}
+      actions={<>
+        <button className="btn-secondary" onClick={cancel}>Cancel</button>
+        <button className="btn-primary" onClick={save}>Save config map</button>
+      </>}
+    />
+    <ErrorNotice error={error} />
+    <div className="form-grid">
+      <Field label="Folder name" help={<>Letters, digits, <code>_</code>, <code>.</code> and <code>-</code> only — this is the directory the agent stores it in.</>}>
+        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="RUNTIME" />
+      </Field>
+      <Field label="Title" help="A human-readable label.">
+        <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Runtime settings" />
+      </Field>
+    </div>
+    <Field label="Description">
+      <textarea className="prose" rows={2} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What this is for" />
+    </Field>
+    <SectionHeader
+      title="Entries"
+      level={3}
+      actions={<button className="btn-secondary btn-sm" onClick={() => setEntries((current) => [...current, { key: "", value: "" }])}><Icon name="plus" /> Add entry</button>}
+    />
+    <div className="table-wrap"><table className="data-table entry-table">
+      <thead><tr><th>Key</th><th>Value</th><th /></tr></thead>
+      <tbody>{entries.map((entry, index) => <tr key={index}>
+        <td><input value={entry.key} aria-label="Key" onChange={(event) => update(index, { key: event.target.value })} /></td>
+        <td><textarea rows={2} value={entry.value} aria-label="Value" onChange={(event) => update(index, { value: event.target.value })} /></td>
+        <td className="row-actions"><button
+          className="btn-ghost btn-icon"
+          title={`Remove ${entry.key || "entry"}`}
+          aria-label={`Remove ${entry.key || "entry"}`}
+          onClick={() => setEntries((current) => current.filter((_, position) => position !== index))}
+        ><Icon name="trash" /></button></td>
+      </tr>)}</tbody>
+    </table></div>
+  </div>;
 }
 
 function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; reload: number; onCount: (count: number) => void }) {
   const [items, setItems] = useState<AgentConfig[]>([]);
   const [editing, setEditing] = useState<AgentConfigDetail | "new" | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const toast = useToast();
+  const confirm = useConfirm(setError);
   const available = agent.online && storageSupported(agent);
+
   async function load() {
     try {
       setError(null);
       const next = available ? (await api.get<{items: AgentConfig[]}>(`/agents/${agent.agent_id}/config-maps`)).items : [];
       setItems(next); onCount(next.length);
     } catch (exception) { setError(exception); }
+    finally { setLoaded(true); }
   }
   useEffect(() => { setEditing(null); void load(); }, [agent.agent_id, available, reload]);
   async function beginEdit(item: AgentConfig) {
@@ -170,17 +285,58 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
       setEditing(await api.get<AgentConfigDetail>(`/agents/${agent.agent_id}/config-maps/${item.config_id}`));
     } catch (exception) { setError(exception); }
   }
-  async function remove(item: AgentConfig) {
-    if (!confirm(`Delete agent config map “${item.name}”?`)) return;
-    try { await api.del(`/agents/${agent.agent_id}/config-maps/${item.config_id}`); await load(); }
-    catch (exception) { setError(exception); }
+  function remove(item: AgentConfig) {
+    confirm.ask({
+      title: "Delete this config map?", name: item.title || item.name, confirm: "Delete config map",
+      blurb: `Its entries go with it, and ${agent.name} stops applying them to new sessions. An account copy, if it came from one, is untouched. This cannot be undone.`,
+      run: async () => { await api.del(`/agents/${agent.agent_id}/config-maps/${item.config_id}`); await load(); toast("Config map deleted"); },
+    });
   }
-  if (editing) return <AgentConfigEditor agent={agent} initial={editing === "new" ? undefined : editing} saved={() => { setEditing(null); void load(); }} cancel={() => setEditing(null)} />;
-  return <div className="stack"><div className="section-head"><div><h2>Config maps</h2><p className="muted small">Named configuration maps stored inside the agent. Later maps override duplicate keys from earlier maps.</p></div><div className="row"><button onClick={load}>Refresh</button><button className="primary" onClick={() => setEditing("new")} disabled={!available}>+ New config map</button></div></div><ErrorBanner value={error} />
-    <div>{items.map((item) => <div className="resource-row" key={item.config_id}><div><div className="row"><b>{item.title || item.name}</b><SyncBadge sync={item.sync} />{item.title && item.title !== item.name && <span className="mono muted small">{item.name}</span>}</div><div className="key-pills">{item.normal_keys.slice(0, 8).map((key: string) => <span className="chip" key={key}>{key}</span>)}{item.secret_values.map((value) => <span className={`chip ${value.resolved ? "" : "muted"}`} key={value.key}>{value.resolved ? "🔒 " : "○ "}{value.key}</span>)}{!item.entry_count && <span className="muted">No entries</span>}</div></div><div className="row actions"><button className="sm" onClick={() => void beginEdit(item)} disabled={!available}>Edit</button><button className="sm danger" onClick={() => void remove(item)} disabled={!available}>Delete</button></div></div>)}{available && !items.length && <div className="empty compact">No configuration is stored on this agent.</div>}</div>
+  if (editing) return <AgentConfigEditor
+    agent={agent}
+    initial={editing === "new" ? undefined : editing}
+    saved={() => { setEditing(null); void load(); toast("Config map saved on the agent"); }}
+    cancel={() => setEditing(null)}
+  />;
+  return <div className="stack">
+    <SectionHeader
+      title="Config maps"
+      description="Named configuration stored inside the agent. Later maps override duplicate keys from earlier ones."
+      actions={<>
+        <button className="btn-secondary btn-icon" onClick={load} disabled={!available} title="Refresh" aria-label="Refresh"><Icon name="refresh" /></button>
+        <button className="btn-primary btn-sm" onClick={() => setEditing("new")} disabled={!available}><Icon name="plus" /> New config map</button>
+      </>}
+    />
+    <ErrorNotice error={error} />
+    {!loaded && available ? <SkeletonList />
+      : items.length ? <div className="table-wrap"><table className="data-table stackable">
+        <thead><tr><th>Name</th><th>Source</th><th>Keys</th><th>Updated</th><th /></tr></thead>
+        <tbody>{items.map((item) => <tr key={item.config_id}>
+          <td><div className="row-name">
+            <b>{item.title || item.name}</b>
+            {item.title && item.title !== item.name && <span className="mono muted small">{item.name}</span>}
+          </div></td>
+          <td><SyncBadge sync={item.sync} /></td>
+          <td><div className="chip-list">
+            {item.normal_keys.slice(0, 8).map((key: string) => <span className="chip" key={key}>{key}</span>)}
+            {item.secret_values.map((value) => <span className="chip" key={value.key} title={value.resolved ? "A value is resolved from the environment" : "Declared, no value set"}>
+              <Icon name={value.resolved ? "lock" : "minus"} />{value.key}
+            </span>)}
+            {!item.entry_count && <span className="muted small">No entries</span>}
+          </div></td>
+          <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+          <td className="row-actions"><div className="row">
+            <button className="btn-secondary btn-sm" onClick={() => void beginEdit(item)} disabled={!available}>Edit</button>
+            <OverflowMenu label={`More actions for ${item.name}`}>
+              <MenuItem icon="trash" danger disabled={!available} onClick={() => remove(item)}>Delete config map…</MenuItem>
+            </OverflowMenu>
+          </div></td>
+        </tr>)}</tbody>
+      </table></div>
+      : <EmptyState icon="sliders" title="No configuration stored" blurb="Nothing on this agent, and nothing imported from the account yet." compact />}
+    {confirm.dialog}
   </div>;
 }
-
 
 /**
  * Knowledge is not agent-owned: the agent only ever holds a copy of what the account
@@ -188,6 +344,7 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
  */
 function AgentKnowledgeSection({ agent, reload, onCount }: { agent: AgentTarget; reload: number; onCount: (count: number) => void }) {
   const [items, setItems] = useState<AccountArticle[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     api.get<{items: AccountArticle[]}>("/knowledge")
@@ -195,13 +352,24 @@ function AgentKnowledgeSection({ agent, reload, onCount }: { agent: AgentTarget;
         const next = result.items.filter((item) => visibleToAgent(item as never, agent.agent_id));
         setItems(next); onCount(next.length);
       })
-      .catch(setError);
+      .catch(setError)
+      .finally(() => setLoaded(true));
   }, [agent.agent_id, reload]);
   return <div className="stack">
-    <div className="section-head"><div><h2>Knowledge</h2><p className="muted small">Articles shared with {agent.name}, searchable by its <code>search_knowledge</code> tool. Edited on the account.</p></div></div>
-    <ErrorBanner value={error} />
-    <div>{items.map((item) => <div className="resource-row" key={item.knowledge_id}><div><b>{item.name}</b>{item.description && <div className="muted small">{item.description}</div>}{item.tags.length > 0 && <div className="key-pills">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div>}</div></div>)}
-      {!items.length && <div className="empty compact">No knowledge is shared with this agent.</div>}</div>
+    <SectionHeader
+      title="Knowledge"
+      description={<>Articles shared with {agent.name}, searchable by its <code>search_knowledge</code> tool. They are edited on the account, not here.</>}
+    />
+    <ErrorNotice error={error} />
+    {!loaded ? <SkeletonList />
+      : items.length ? <div>{items.map((item) => <div className="resource-row" key={item.knowledge_id}>
+        <div>
+          <b>{item.name}</b>
+          {item.description && <div className="muted small ellipsis-2">{item.description}</div>}
+          {item.tags.length > 0 && <div className="chip-list">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div>}
+        </div>
+      </div>)}</div>
+      : <EmptyState icon="book" title="No knowledge shared" blurb="Share an article with this agent from Resources, then sync." compact />}
   </div>;
 }
 
@@ -210,33 +378,36 @@ export function AgentResources({ agent }: { agent: AgentTarget }) {
   const [section, setSection] = useState<"skills" | "config" | "knowledge">("skills");
   const [counts, setCounts] = useState({ skills: 0, config: 0, knowledge: 0 });
   const [reload, setReload] = useState(0);
-  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const toast = useToast();
   const available = agent.online && storageSupported(agent);
 
   const count = (key: "skills" | "config" | "knowledge") => (value: number) =>
     setCounts((current) => (current[key] === value ? current : { ...current, [key]: value }));
 
   async function resync() {
-    setBusy(true); setError(null); setNotice("");
+    setBusy(true); setError(null);
     try {
       const result = await api.post<{skills?: SyncCounts; configs?: SyncCounts; knowledge?: {count?: number}}>(`/agents/${agent.agent_id}/account-sync`);
       const describe = (part?: SyncCounts) =>
         `${part?.created ?? 0} added, ${part?.updated ?? 0} updated, ${part?.removed ?? 0} removed`;
-      setNotice(`Skills: ${describe(result.skills)}. Config maps: ${describe(result.configs)}. Knowledge: ${result.knowledge?.count ?? 0} held.`);
+      toast(`Skills: ${describe(result.skills)}. Config maps: ${describe(result.configs)}. Knowledge: ${result.knowledge?.count ?? 0} held.`);
       setReload((current) => current + 1);
     } catch (exception) { setError(exception); } finally { setBusy(false); }
   }
 
   const sections = [["skills", "Skills", counts.skills], ["config", "Config maps", counts.config], ["knowledge", "Knowledge", counts.knowledge]] as const;
   return <div className="stack">
-    <div className="section-head">
-      <div className="row section-tabs">{sections.map(([key, label, total]) => <button key={key} className={`section-tab ${section === key ? "active" : ""}`} onClick={() => setSection(key)}>{label}<span className="count">{total}</span></button>)}</div>
-      <button className="primary" onClick={() => void resync()} disabled={busy || !available} title={SYNC_HELP}>{busy ? "Syncing…" : "Sync from account"}</button>
+    <div className="section-header">
+      <Tabs items={sections} value={section} onChange={setSection} label="Agent resource kind" />
+      <div className="section-actions">
+        <button className="btn-secondary" onClick={() => void resync()} disabled={busy || !available} title={SYNC_HELP}>
+          <Icon name="refresh" /> {busy ? "Syncing…" : "Sync from account"}
+        </button>
+      </div>
     </div>
-    <ErrorBanner value={error} />
-    {notice && <div className="banner">{notice}</div>}
+    <ErrorNotice error={error} />
     <StorageNotice agent={agent} />
     {/* All three stay mounted so their counts survive a tab switch. */}
     <div className={section === "skills" ? "" : "hidden"}><AgentSkillsSection agent={agent} reload={reload} onCount={count("skills")} /></div>
