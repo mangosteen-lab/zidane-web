@@ -30,8 +30,10 @@ const OPENING = {
 describe("Chat", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
+  let follows: unknown[] = [];
 
   beforeEach(() => {
+    follows = [];
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/rooms") return { items: [{ room_id: "r1", name: "all agents", is_default: true }] };
       if (path === "/agents") return { items: [AGENT] };
@@ -39,6 +41,7 @@ describe("Chat", () => {
       if (path === "/agents/a1/messages") return { items: [OPENING], pending: [] };
       if (path === "/rooms/r1/messages") return { items: [] };
       if (path === "/agents/a1/skills") return { items: [{ name: "pr-fill", description: "Fill in a pull request." }] };
+      if (path === "/agents/a1/follow-ups") return { items: follows };
       if (path.startsWith("/agents/a1/events")) return { items: [] };
       if (path === "/threads/t1/messages") {
         return { thread: TOPIC, parent: OPENING, pending: [], items: [
@@ -113,6 +116,26 @@ describe("Chat", () => {
     expect(option.map((node) => node.textContent)).toEqual(["$pr-fillFill in a pull request."]);
     await act(async () => { option[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
     expect(host.querySelector("textarea")!.value).toBe("$pr-fill ");
+  });
+
+  it("shows that the agent is coming back to this conversation, and can be called off", async () => {
+    follows = [{
+      id: "w1", conversation_id: "t1", note: "build 42 at https://ci.example.test/42",
+      minutes: 15, due_at: Date.now() + 8 * 60_000, attempts: 2,
+    }];
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    expect(host.textContent).toContain("Checking back in 8 min");
+
+    vi.mocked(api.del).mockResolvedValue({ cancelled: true });
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent === "Stop"));
+    expect(api.del).toHaveBeenCalledWith("/agents/a1/follow-ups/t1");
+    // Gone from the header the moment it is called off, not on the next poll.
+    expect(host.textContent).not.toContain("Checking back");
+  });
+
+  it("says nothing about a watch on a conversation that has none", async () => {
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    expect(host.textContent).not.toContain("Checking back");
   });
 
   it("offers the built-in commands, which need no skill installed", async () => {

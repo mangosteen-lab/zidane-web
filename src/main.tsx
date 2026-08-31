@@ -26,6 +26,7 @@ import { defaultModelSelection, modelCatalogFromCapabilities } from "./lib/model
 import { DEFAULT_SCOPE, Scope, Visibility, describeScope, scopeOf, toggleAgent, visibleToAgent } from "./lib/scope";
 import { Markdown, MentionText } from "./lib/markdown";
 import { Turn, conversationFromEvents } from "./lib/conversation";
+import { relativeTime } from "./lib/cron";
 
 type Agent = {
   agent_id: string; name: string; agent_version: string; description: string;
@@ -74,6 +75,8 @@ type Message = {
 type Memory = { id: string; text: string; tags: string[]; sensitivity: string; expires_at?: number };
 /** A skill a `$command` can name. The agent owns the list; this is what it advertises. */
 type SkillHint = { name: string; description?: string };
+/** A conversation the agent has undertaken to come back to. */
+type FollowUp = { id: string; conversation_id: string; note: string; minutes: number; due_at: number; attempts: number };
 type AgentKey = { key_id: string; name: string; prefix: string; created_at: number; revoked: boolean };
 
 /**
@@ -696,6 +699,30 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
 }
 
 /**
+ * The agent is coming back to this conversation.
+ *
+ * A watch is a promise made inside a reply — "I'll check in fifteen minutes" — and until
+ * this, that sentence was the only evidence it existed: nothing said whether it was still
+ * armed, when it would next look, or how to call it off. It is agent-owned state, read
+ * over the same relay as the crontab, so an offline agent simply shows nothing rather
+ * than a stale promise.
+ */
+function WatchChip({ agentId, watch, onStop }: { agentId: string; watch: FollowUp; onStop: () => void }) {
+  const [stopping, setStopping] = useState(false);
+  const toast = useToast();
+  async function stop() {
+    setStopping(true);
+    try { await api.del(`/agents/${agentId}/follow-ups/${watch.conversation_id}`); toast("Stopped watching"); onStop(); }
+    catch { setStopping(false); }
+  }
+  return <span className="watch-chip" title={`${watch.note}\n\nChecked every ${plural(watch.minutes, "minute")}; ${plural(watch.attempts, "check")} so far.`}>
+    <Icon name="clock" />
+    <span>Checking back {relativeTime(watch.due_at).replace(/^in /, "in ")}</span>
+    <button className="btn-link" onClick={() => void stop()} disabled={stopping}>Stop</button>
+  </span>;
+}
+
+/**
  * One conversation: the message that opened it, everything said since, and the composer.
  *
  * This is a thread — its id is the conversation id the agent keys its Pi session on —
@@ -737,6 +764,19 @@ function TopicView({ threadId, agent, agents, back, action }: {
     const timer = setInterval(refresh, 900);
     return () => { live = false; clearInterval(timer); };
   }, [owner?.agent_id, threadId]);
+
+  // Re-read when the conversation moves: arming one, and the wake that ends it, both
+  // arrive as messages. That is enough to keep the chip honest without a poll of its own.
+  const [watch, setWatch] = useState<FollowUp | null>(null);
+  useEffect(() => {
+    if (!owner?.online) { setWatch(null); return; }
+    let live = true;
+    api.get<{items: FollowUp[]}>(`/agents/${owner.agent_id}/follow-ups`)
+      .then((result) => { if (live) setWatch(result.items.find((item) => item.conversation_id === threadId) ?? null); })
+      // An agent too old to keep check-backs answers 409; there is simply nothing to show.
+      .catch(() => { if (live) setWatch(null); });
+    return () => { live = false; };
+  }, [owner?.agent_id, owner?.online, threadId, state.items.length]);
 
   useEffect(() => { if (pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items, turns]);
   useEffect(() => { if (!pinned.current) setBehind(true); }, [state.items.length]);
@@ -796,7 +836,10 @@ function TopicView({ threadId, agent, agents, back, action }: {
     <ChatHeader
       title={title}
       avatar={<IconButton icon="back" label="All conversations" onClick={back} />}
-      badge={state.thread?.status === "compacted" ? <Badge tone="warn" title="The agent summarised this one; the next reply revives it from that summary">Archived</Badge> : undefined}
+      badge={<>
+        {state.thread?.status === "compacted" && <Badge tone="warn" title="The agent summarised this one; the next reply revives it from that summary">Archived</Badge>}
+        {watch && owner && <WatchChip agentId={owner.agent_id} watch={watch} onStop={() => setWatch(null)} />}
+      </>}
       topic={owner
         ? <>{owner.name} <span className="dim">· its own Pi session, kept for this conversation</span></>
         : <>Room conversation <span className="dim">· mention @all or an agent by name to dispatch</span></>}
