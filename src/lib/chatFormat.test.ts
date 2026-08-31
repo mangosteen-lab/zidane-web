@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { AVATAR_TONES, avatarTone, conversationTotals, dayLabel, initials, opensNewDay, sameBlock, unreadCount } from "./chatFormat";
+import {
+  AVATAR_TONES, avatarTone, commandKey, commandToken, conversationTotals, dayLabel, initials,
+  opensNewDay, sameBlock, splitCommand, unreadCount,
+} from "./chatFormat";
 
 const at = (iso: string) => new Date(iso).getTime() / 1000;
 
@@ -115,5 +118,30 @@ describe("unread counts", () => {
   it("clamps at nothing when history was deleted under a read count", () => {
     expect(unreadCount({ "room:r1": 2 }, { "room:r1": 12 }, "room:r1")).toBe(0);
     expect(unreadCount({}, { "room:gone": 4 }, "room:gone")).toBe(0);
+  });
+});
+
+describe("$commands", () => {
+  it("offers completion only while the name is being typed at the front", () => {
+    expect(commandToken("$", 1)).toBe("");
+    expect(commandToken("$pr-fi", 6)).toBe("pr-fi");
+    // Settled: a space after the name ends the completion.
+    expect(commandToken("$pr-fill ", 9)).toBe(null);
+    // A dollar anywhere but the front is ordinary text, as it is on the agent.
+    expect(commandToken("run $pr-fill", 12)).toBe(null);
+    expect(commandToken("$5", 2)).toBe(null);
+  });
+
+  it("matches a name however it was capitalised or joined", () => {
+    expect(commandKey("PR_Fill")).toBe("pr-fill");
+    expect(commandKey(" Deploy Notes ")).toBe("deploy-notes");
+  });
+
+  it("splits a sent message into its command and the rest", () => {
+    expect(splitCommand("$pr-fill https://example.test/pull/1")).toEqual({
+      name: "pr-fill", rest: "https://example.test/pull/1",
+    });
+    expect(splitCommand("$deploy")).toEqual({ name: "deploy", rest: "" });
+    expect(splitCommand("no command here")).toBe(null);
   });
 });

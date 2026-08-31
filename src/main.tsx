@@ -14,7 +14,10 @@ import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
-import { ChatActivity, clockTime, conversationTotals, dayLabel, opensNewDay, sameBlock, unreadCount } from "./lib/chatFormat";
+import {
+  ChatActivity, clockTime, commandKey, commandToken, conversationTotals, dayLabel,
+  opensNewDay, sameBlock, splitCommand, unreadCount,
+} from "./lib/chatFormat";
 import {
   exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatStamp, plural,
 } from "./lib/format";
@@ -69,6 +72,8 @@ type Message = {
   kind?: string | null; outcome?: string | null; subject?: string | null; duration?: string | null;
 };
 type Memory = { id: string; text: string; tags: string[]; sensitivity: string; expires_at?: number };
+/** A skill a `$command` can name. The agent owns the list; this is what it advertises. */
+type SkillHint = { name: string; description?: string };
 type AgentKey = { key_id: string; name: string; prefix: string; created_at: number; revoked: boolean };
 
 /**
@@ -165,10 +170,18 @@ type Post = { id: string; author: string; time: number; body: ReactNode; message
  */
 function MessageBody({ message, mentions }: { message: Message; mentions: string[] }) {
   if (message.kind === "task_report") return <TaskEvent message={message} mentions={mentions} />;
+  // A `$skill` command is stored as it was typed and resolved on the agent, so it is
+  // still here to be shown — as the instruction it is, rather than as stray text.
+  const command = message.author_type === "user" ? splitCommand(message.text) : null;
   return <div className="chat-text">
-    {message.author_type === "user"
-      ? <MentionText text={message.text} mentions={mentions} />
-      : <Markdown text={message.text} mentions={mentions} />}
+    {command && <span className="command-chip" title={`Runs the ${command.name} skill on the agent`}>
+      <Icon name="spark" />${command.name}
+    </span>}
+    {command
+      ? <MentionText text={command.rest} mentions={mentions} />
+      : message.author_type === "user"
+        ? <MentionText text={message.text} mentions={mentions} />
+        : <Markdown text={message.text} mentions={mentions} />}
   </div>;
 }
 
@@ -203,7 +216,12 @@ function CopyMessage({ text }: { text: string }) {
 }
 
 /** The flat transcript: a block per speaker, a divider per day. */
-function ChatStream({ posts, empty, streamRef, onScroll, trailing, onThread }: { posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void; trailing?: ReactNode; onThread?: (message: Message) => void }) {
+function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen }: {
+  posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void;
+  trailing?: ReactNode;
+  /** Set on a list of conversations: a row is a door into the one it belongs to. */
+  onOpen?: (message: Message) => void;
+}) {
   if (!posts.length) return <div className="chat-stream" ref={streamRef} onScroll={onScroll}><div className="chat-blank">{empty}{trailing}</div></div>;
   return <div className="chat-stream" ref={streamRef} onScroll={onScroll}>
     {posts.map((post, index) => {
@@ -218,17 +236,10 @@ function ChatStream({ posts, empty, streamRef, onScroll, trailing, onThread }: {
           <div>
             {!grouped && <div className="chat-meta"><span className="chat-author">{post.author}</span><span className="chat-time" title={exactTime(post.time)}>{clockTime(post.time)}</span></div>}
             {post.body}
-            {/* A reply count shows only once there is one to show. */}
-            {post.message?.thread && (post.message.thread.reply_count ?? 0) > 0 && <button className="thread-link" onClick={() => onThread?.(post.message!)}>
-              <Icon name="thread" />
-              <span>{plural(post.message.thread.reply_count!, "reply", "replies")}</span>
-              <span className="muted">Last reply {clockTime(post.message.thread.last_activity)}</span>
-              {post.message.thread.status === "compacted" && <span className="muted">· archived</span>}
-            </button>}
           </div>
           {/* What you can do to this message, out of the way until it is wanted. */}
           {post.message && <div className="msg-actions">
-            {onThread && <button className="msg-action" onClick={() => onThread(post.message!)} title="Reply in thread" aria-label="Reply in thread"><Icon name="thread" /></button>}
+            {onOpen && <button className="msg-action" onClick={() => onOpen(post.message!)} title="Open this conversation" aria-label="Open this conversation"><Icon name="thread" /></button>}
             <CopyMessage text={post.text ?? post.message.text} />
           </div>}
         </div>
@@ -443,7 +454,7 @@ function Composer({ value, setValue, onSend, disabled, placeholder, hint, extra,
   </div>;
 }
 
-/** Poll one message stream. Both the direct stream and a thread take this shape. */
+/** Poll one message stream. Both the main stream and a topic take this shape. */
 function useStream(path: string) {
   const [state, setState] = useState<{items: Message[]; pending: string[]; thread?: Thread; parent?: Message | null}>({ items: [], pending: [] });
   const [loaded, setLoaded] = useState(false);
@@ -461,82 +472,352 @@ function useStream(path: string) {
   return { state, setState, loaded, error, setError };
 }
 
-/** Direct messages with an agent: one flat stream, threads hanging off messages. */
-function AgentChat({ agent, agents, action, onThread }: { agent: Agent; agents: Agent[]; action?: ReactNode; onThread: (message: Message) => void }) {
-  const [text, setText] = useState("");
-  const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
-  const [find, setFind] = useState("");
-  const [behind, setBehind] = useState(false);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const log = useRef<HTMLDivElement | null>(null);
-  const pinned = useRef(true);
-  const { state, setState, loaded, error, setError } = useStream(`/agents/${agent.agent_id}/messages`);
-  // Two sources on purpose: the stream is durable and outlives event retention, while
-  // the event feed is the only thing carrying a reply as it is still being written.
+/**
+ * The skills a `$command` can name, read from the agents in the conversation.
+ *
+ * Skills are agent-owned, so this is an RPC to each agent — fetched once when the
+ * conversation opens rather than polled. An offline agent simply contributes none.
+ */
+function useSkills(agentIds: string[]) {
+  const [skills, setSkills] = useState<SkillHint[]>([]);
+  const key = agentIds.join(",");
   useEffect(() => {
     let live = true;
-    const refresh = () => api.get<{items: any[]}>(`/agents/${agent.agent_id}/events?limit=400`)
-      .then((result) => { if (live) setTurns(conversationFromEvents(result.items, agent.agent_id)); })
+    const ids = key ? key.split(",") : [];
+    if (!ids.length) { setSkills([]); return; }
+    void Promise.all(ids.map((id) => api.get<{items: SkillHint[]}>(`/agents/${id}/skills`).catch(() => ({ items: [] }))))
+      .then((results) => {
+        if (!live) return;
+        // One entry per name: two agents carrying the same skill is the normal case.
+        const seen = new Map<string, SkillHint>();
+        for (const result of results) {
+          for (const item of result.items ?? []) {
+            const name = String(item.name ?? "").trim();
+            if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), { name, description: item.description });
+          }
+        }
+        setSkills([...seen.values()].sort((left, right) => left.name.localeCompare(right.name)));
+      });
+    return () => { live = false; };
+  }, [key]);
+  return skills;
+}
+
+/**
+ * `$skill` completion in the composer.
+ *
+ * A command is only a command as the first thing in a message — that is what the agent
+ * resolves — so the menu opens on a `$` at the front and nowhere else. The agent has
+ * the last word on what a name means; this only saves the typing and the guessing.
+ */
+function useCommands(skills: SkillHint[]) {
+  const [token, setToken] = useState<string | null>(null);
+  const [highlight, setHighlight] = useState(0);
+  const matches = useMemo(() => {
+    if (token === null) return [];
+    const prefix = commandKey(token);
+    return skills.filter((skill) => commandKey(skill.name).startsWith(prefix)).slice(0, 8);
+  }, [token, skills]);
+
+  function complete(name: string, text: string, setText: (next: string) => void, caret: number) {
+    setText(`$${name} ${text.slice(caret)}`);
+    setToken(null);
+  }
+
+  function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>, text: string, setText: (next: string) => void) {
+    if (token === null || !matches.length) return;
+    const caret = event.currentTarget.selectionStart;
+    if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((current) => (current + 1) % matches.length); return; }
+    if (event.key === "ArrowUp") { event.preventDefault(); setHighlight((current) => (current - 1 + matches.length) % matches.length); return; }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      complete((matches[highlight] ?? matches[0]).name, text, setText, caret);
+      return;
+    }
+    if (event.key === "Escape") { event.preventDefault(); setToken(null); }
+  }
+
+  function menu(text: string, setText: (next: string) => void, caret: number) {
+    if (token === null || !matches.length) return null;
+    return <ul className="mention-menu">{matches.map((skill, index) => <li key={skill.name}>
+      {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
+      <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(skill.name, text, setText, caret); }}>
+        <Icon name="spark" />
+        <span className="name">${skill.name}</span>
+        {skill.description && <span className="hint">{skill.description}</span>}
+      </button>
+    </li>)}</ul>;
+  }
+
+  return {
+    menu, keyDown,
+    trackCaret: (value: string, caret: number) => {
+      setToken(commandToken(value, caret));
+      setHighlight(0);
+    },
+    close: () => setToken(null),
+  };
+}
+
+/**
+ * A conversation as it appears in the list: what it is about, and how it is going.
+ *
+ * The stream is a list of topics now, so a row has to answer "is this the one I mean"
+ * on its own — the opening message, who started it, and what has happened since.
+ */
+function TopicMeta({ message, onOpen }: { message: Message; onOpen: () => void }) {
+  const thread = message.thread;
+  const replies = thread?.reply_count ?? 0;
+  return <button className="topic-open" onClick={onOpen}>
+    <Icon name="thread" />
+    {replies > 0
+      ? <><span>{plural(replies, "reply", "replies")}</span><span className="muted">Last reply {clockTime(thread!.last_activity)}</span></>
+      : <span>{thread ? "Open conversation" : "Reply in a conversation"}</span>}
+    {thread?.status === "compacted" && <span className="muted">· archived</span>}
+  </button>;
+}
+
+/**
+ * The topic list: every conversation in this room or direct message.
+ *
+ * The main stream is no longer a transcript — it is what has been talked about. Sending
+ * from here starts a new conversation, which is a thread from its first word, so the
+ * whole exchange shares one Pi session.
+ */
+function TopicList({ scope, agent, room, agents, manage, onOpen }: {
+  scope: { kind: "agent" | "room"; id: string };
+  agent?: Agent; room?: Room; agents: Agent[];
+  manage?: (agentId: string) => void;
+  onOpen: (threadId: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const [find, setFind] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const log = useRef<HTMLDivElement | null>(null);
+  const caret = useRef(0);
+  const path = scope.kind === "agent" ? `/agents/${scope.id}/messages` : `/rooms/${scope.id}/messages`;
+  const { state, loaded, setError: setStreamError } = useStream(path);
+  const mentions = useMentions(agents);
+  const commands = useCommands(useSkills(useMemo(
+    () => (agent ? [agent.agent_id] : agents.filter((item) => item.online).map((item) => item.agent_id)),
+    [agent, agents],
+  )));
+  mentions.useCaretRestore(text);
+  const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
+  const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
+  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
+
+  /** Open the conversation this message belongs to, starting one if it has none yet. */
+  async function open(message: Message) {
+    try {
+      const thread = message.thread ?? await api.post<Thread>(`/messages/${message.message_id}/threads`);
+      onOpen(thread.thread_id);
+    } catch (exception) { setError(exception); }
+  }
+
+  async function start() {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    try {
+      setError(null); setStreamError(null);
+      const opened = await api.post<Thread>(`/${scope.kind === "agent" ? "agents" : "rooms"}/${scope.id}/topics`, { text });
+      setText(""); mentions.close(); commands.close();
+      onOpen(opened.thread_id);
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
+
+  const needle = find.trim().toLowerCase();
+  const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
+  const posts: Post[] = visible.map((message) => ({
+    id: message.message_id,
+    author: message.author_type === "user" ? "You" : agent?.name ?? names[message.author_id] ?? message.author_id,
+    time: message.created,
+    message,
+    text: message.text,
+    body: <>
+      <MessageBody message={message} mentions={mentionNames} />
+      <TopicMeta message={message} onOpen={() => void open(message)} />
+    </>,
+  }));
+
+  const offline = scope.kind === "agent" && agent && !agent.online;
+  const header = agent
+    ? <ChatHeader
+        title={agent.name}
+        avatar={<Avatar name={agent.name} />}
+        badge={<Presence agent={agent} />}
+        topic={<>{agent.description || "Direct message"} <span className="dim">· every message starts a conversation of its own</span></>}
+        actions={<>
+          <ChatSearch value={find} setValue={setFind} label="conversations" />
+          {manage && <button className="btn-secondary btn-sm" onClick={() => manage(agent.agent_id)}>Manage</button>}
+        </>} />
+    : <ChatHeader
+        title={room?.name ?? "Room"} hash
+        topic={<>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
+        actions={<ChatSearch value={find} setValue={setFind} label="conversations" />} />;
+
+  return <section className="card chat-main">
+    {header}
+    <div className="chat-body">
+      <ChatStream posts={posts} streamRef={log} onOpen={(message) => void open(message)}
+        empty={!loaded ? <Spinner label="Loading conversations" />
+          : needle ? <>Nothing here matches “{find.trim()}”.</>
+          : <div className="chat-start">
+            {agent ? <Avatar name={agent.name} size="lg" /> : null}
+            <b>{agent ? agent.name : "No conversations yet"}</b>
+            <span className="muted small">
+              {agent?.description || (scope.kind === "room" ? "Mention @all or an agent by name to put it to work." : "")}
+            </span>
+            <span className="muted small">
+              Everything you send starts a conversation of its own, and every reply stays inside it.
+            </span>
+          </div>} />
+    </div>
+    <div>
+      {Boolean(error) && <div className="chat-composer"><Banner tone="danger" onDismiss={() => setError(null)}>{errorMessage(error)}</Banner></div>}
+      <Composer
+        value={text} setValue={setText} onSend={() => void start()} disabled={busy || offline}
+        inputRef={mentions.input}
+        extra={commands.menu(text, setText, caret.current) ?? mentions.menu(text, setText)}
+        onCaret={(value, at) => { caret.current = at; commands.trackCaret(value, at); mentions.trackCaret(value, at); }}
+        onKeyDown={(event) => { commands.keyDown(event, text, setText); if (!event.defaultPrevented) mentions.keyDown(event, text, setText); }}
+        onBlur={() => { mentions.close(); commands.close(); }}
+        placeholder={offline ? `${agent?.name} is offline` : scope.kind === "room" ? "Start a conversation in this room" : `Start a conversation with ${agent?.name}`}
+        hint={offline
+          ? "Agent is offline — bring it online to start one"
+          : <><b>$</b> runs a skill · {scope.kind === "room" ? <><b>@</b> mentions · </> : null}<b>Enter</b> sends</>}
+      />
+    </div>
+  </section>;
+}
+
+/**
+ * One conversation: the message that opened it, everything said since, and the composer.
+ *
+ * This is a thread — its id is the conversation id the agent keys its Pi session on —
+ * so what is on screen is exactly what that session remembers.
+ */
+function TopicView({ threadId, agent, agents, back, action }: {
+  threadId: string; agent?: Agent; agents: Agent[]; back: () => void; action?: ReactNode;
+}) {
+  const [text, setText] = useState("");
+  const [find, setFind] = useState("");
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const log = useRef<HTMLDivElement | null>(null);
+  const caret = useRef(0);
+  const pinned = useRef(true);
+  const [behind, setBehind] = useState(false);
+  const { state, setState, loaded, error, setError } = useStream(`/threads/${threadId}/messages`);
+  // Which agent this belongs to, from the caller or from the thread itself — a deep link
+  // opens a conversation before the roster has loaded, and the thread already knows.
+  const owner = agent ?? agents.find((item) => item.agent_id === state.thread?.agent_id);
+  const mentions = useMentions(agents);
+  const commands = useCommands(useSkills(useMemo(
+    () => (owner ? [owner.agent_id] : agents.filter((item) => item.online).map((item) => item.agent_id)),
+    [owner?.agent_id, agents],
+  )));
+  mentions.useCaretRestore(text);
+  const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
+  const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
+
+  // A direct conversation streams its reply as it is written: the event feed is the
+  // only thing carrying a reply before it is finished and recorded as a message. It is
+  // keyed by conversation id, which for a topic is the thread's own id.
+  useEffect(() => {
+    if (!owner) return;
+    let live = true;
+    const refresh = () => api.get<{items: any[]}>(`/agents/${owner.agent_id}/events?limit=400`)
+      .then((result) => { if (live) setTurns(conversationFromEvents(result.items, threadId)); })
       .catch(() => undefined);
     refresh();
     const timer = setInterval(refresh, 900);
     return () => { live = false; clearInterval(timer); };
-  }, [agent.agent_id]);
+  }, [owner?.agent_id, threadId]);
+
   useEffect(() => { if (pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items, turns]);
+  useEffect(() => { if (!pinned.current) setBehind(true); }, [state.items.length]);
   function trackScroll() {
     const node = log.current;
     if (!node) return;
     pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
     if (pinned.current) setBehind(false);
   }
-  // Something arrived while the reader was up in the history: say so rather than yank
-  // them to the bottom mid-sentence.
-  useEffect(() => { if (!pinned.current) setBehind(true); }, [state.items.length]);
   function toLatest() {
     pinned.current = true; setBehind(false);
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }
+
   async function send() {
     if (!text.trim()) return;
     try {
       setError(null);
-      await api.post(`/agents/${agent.agent_id}/prompts`, { text });
-      setText(""); pinned.current = true;
+      await api.post(`/threads/${threadId}/messages`, { text });
+      setText(""); mentions.close(); commands.close(); pinned.current = true;
       setState((current) => ({ ...current, items: [...current.items, { message_id: `pending-${Date.now()}`, author_type: "user", author_id: "", text, created: Date.now() / 1000 }] }));
     } catch (exception) { setError(exception); }
   }
-  const live = turns.find((turn) => turn.status === "running");
+
+  const author = (message: Message) => message.author_type === "user" ? "You" : owner?.name ?? names[message.author_id] ?? message.author_id;
   const needle = find.trim().toLowerCase();
   const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
-  const posts: Post[] = visible.map((message) => ({
-    id: message.message_id, author: message.author_type === "user" ? "You" : agent.name,
-    time: message.created, message, text: message.text,
-    body: <MessageBody message={message} mentions={mentionNames} />,
-  }));
-  if (live && !needle) posts.push({ id: `${live.delivery_id}-live`, author: agent.name, time: live.created, body: <div className="chat-text">{live.answer ? <Markdown text={live.answer} mentions={mentionNames} /> : <span className="muted"><Spinner /> Working…</span>}</div> });
+  const posts: Post[] = [
+    ...(state.parent && !needle ? [{
+      id: state.parent.message_id,
+      author: author(state.parent),
+      time: state.parent.created,
+      message: state.parent,
+      text: state.parent.text,
+      body: <MessageBody message={state.parent} mentions={mentionNames} />,
+    }] : []),
+    ...visible.map((message) => ({
+      id: message.message_id, author: author(message), time: message.created, message, text: message.text,
+      body: <MessageBody message={message} mentions={mentionNames} />,
+    })),
+  ];
+  const live = turns.find((turn) => turn.status === "running");
+  if (live && !needle) {
+    posts.push({
+      id: `${live.delivery_id}-live`,
+      author: owner?.name ?? "Agent",
+      time: live.created,
+      body: <div className="chat-text">{live.answer
+        ? <Markdown text={live.answer} mentions={mentionNames} />
+        : <span className="muted"><Spinner /> Working…</span>}</div>,
+    });
+  }
 
+  const offline = owner && !owner.online;
+  const title = state.thread?.title ?? "Conversation";
   return <section className="card chat-main">
     <ChatHeader
-      title={agent.name}
-      avatar={<Avatar name={agent.name} />}
-      badge={<Presence agent={agent} />}
-      topic={<>{agent.description || "Direct message"} <span className="dim">· Reply in thread to give a message its own Pi session</span></>}
-      actions={<><ChatSearch value={find} setValue={setFind} label={agent.name} />{action}</>} />
+      title={title}
+      avatar={<IconButton icon="back" label="All conversations" onClick={back} />}
+      badge={state.thread?.status === "compacted" ? <Badge tone="warn" title="The agent summarised this one; the next reply revives it from that summary">Archived</Badge> : undefined}
+      topic={owner
+        ? <>{owner.name} <span className="dim">· its own Pi session, kept for this conversation</span></>
+        : <>Room conversation <span className="dim">· mention @all or an agent by name to dispatch</span></>}
+      actions={<><ChatSearch value={find} setValue={setFind} label="this conversation" />{action}</>} />
     <div className="chat-body">
-      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} onThread={onThread}
-        empty={!loaded ? <Spinner label="Loading conversation" /> : needle ? <>Nothing in this conversation matches “{find.trim()}”.</> : <div className="chat-start">
-          <Avatar name={agent.name} size="lg" />
-          <b>{agent.name}</b>
-          {agent.description && <span className="muted small">{agent.description}</span>}
-          <span className="muted small">Ask it to look at something, or start a thread on any reply to give that work its own session.</span>
-        </div>} />
+      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll}
+        empty={loaded ? <>Nothing here matches “{find.trim()}”.</> : <Spinner label="Loading conversation" />} />
       <JumpToLatest show={behind} onClick={toLatest} />
     </div>
     <div>
       {Boolean(error) && <div className="chat-composer"><Banner tone="danger" onDismiss={() => setError(null)}>{errorMessage(error)}</Banner></div>}
-      <Composer value={text} setValue={setText} onSend={() => void send()} disabled={!agent.online}
-        placeholder={agent.online ? `Message ${agent.name}` : `${agent.name} is offline`}
-        hint={agent.online ? <><b>Enter</b> sends · <b>Shift+Enter</b> adds a line</> : "Agent is offline — bring it online to send"} />
+      <Composer
+        value={text} setValue={setText} onSend={() => void send()} disabled={offline}
+        inputRef={mentions.input}
+        extra={commands.menu(text, setText, caret.current) ?? mentions.menu(text, setText)}
+        onCaret={(value, at) => { caret.current = at; commands.trackCaret(value, at); mentions.trackCaret(value, at); }}
+        onKeyDown={(event) => { commands.keyDown(event, text, setText); if (!event.defaultPrevented) mentions.keyDown(event, text, setText); }}
+        onBlur={() => { mentions.close(); commands.close(); }}
+        placeholder={offline ? `${owner?.name} is offline` : `Reply in ${title}`}
+        hint={offline
+          ? "Agent is offline — replies wait until it reconnects"
+          : <><b>$</b> runs a skill · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>}
+      />
     </div>
   </section>;
 }
@@ -572,136 +853,6 @@ function Unread({ count }: { count: number }) {
   return <span className="unread" title={`${plural(count, "new message")}`}>{count > 99 ? "99+" : count}</span>;
 }
 
-function RoomChat({ room, agents, onThread }: { room: Room; agents: Agent[]; onThread: (message: Message) => void }) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [text, setText] = useState("");
-  const [error, setError] = useState<unknown>(null);
-  const log = useRef<HTMLDivElement | null>(null);
-  const mentions = useMentions(agents);
-  mentions.useCaretRestore(text);
-  const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
-  const mentionNames = useMemo(() => agents.map((agent) => agent.name), [agents]);
-  const [find, setFind] = useState("");
-  const [behind, setBehind] = useState(false);
-  const pinned = useRef(true);
-
-  useEffect(() => { setText(""); setFind(""); mentions.close(); setMessages([]); pinned.current = true; }, [room.room_id]);
-  useEffect(() => {
-    const load = () => api.get<{items: Message[]}>(`/rooms/${room.room_id}/messages`)
-      .then((result) => setMessages(result.items))
-      .catch(setError);
-    load();
-    const timer = setInterval(load, 900);
-    return () => clearInterval(timer);
-  }, [room.room_id]);
-  // Follow the newest only while the reader is already there; otherwise say something
-  // arrived and let them come back to it.
-  useEffect(() => {
-    if (pinned.current) { if (log.current) log.current.scrollTop = log.current.scrollHeight; }
-    else setBehind(true);
-  }, [messages]);
-  function trackScroll() {
-    const node = log.current;
-    if (!node) return;
-    pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-    if (pinned.current) setBehind(false);
-  }
-  function toLatest() {
-    pinned.current = true; setBehind(false);
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }
-
-  async function send() {
-    if (!text.trim()) return;
-    try { pinned.current = true; await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); mentions.close(); }
-    catch (exception) { setError(exception); }
-  }
-
-  const needle = find.trim().toLowerCase();
-  const visible = needle ? messages.filter((message) => message.text.toLowerCase().includes(needle)) : messages;
-  const posts: Post[] = visible.map((message) => ({
-    id: message.message_id,
-    author: message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id,
-    time: message.created,
-    message,
-    text: message.text,
-    body: <MessageBody message={message} mentions={mentionNames} />,
-  }));
-
-  return <section className="card chat-main">
-    <ChatHeader
-      title={room.name} hash
-      topic={<>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
-      actions={<ChatSearch value={find} setValue={setFind} label={`#${room.name}`} />} />
-    <div className="chat-body">
-      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} onThread={onThread}
-        empty={needle ? <>Nothing in this room matches “{find.trim()}”.</> : <div className="chat-start">
-          <b>No messages yet</b>
-          <span className="muted small">Start the conversation in <b>#{room.name}</b>. Mention <b>@all</b> or an agent by name to put it to work.</span>
-        </div>} />
-      <JumpToLatest show={behind} onClick={toLatest} />
-    </div>
-    <div>
-      {Boolean(error) && <div className="chat-composer"><Banner tone="danger" onDismiss={() => setError(null)}>{errorMessage(error)}</Banner></div>}
-      <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={mentions.input} extra={mentions.menu(text, setText)}
-        onCaret={mentions.trackCaret} onKeyDown={(event) => mentions.keyDown(event, text, setText)} onBlur={mentions.close}
-        placeholder={`Message #${room.name}`}
-        hint={<><b>@</b> mentions · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>} />
-    </div>
-  </section>;
-}
-
-/** The right-hand thread panel: the parent message, its replies, its own composer. */
-function ThreadPanel({ threadId, agents, onClose }: { threadId: string; agents: Agent[]; onClose: () => void }) {
-  const [text, setText] = useState("");
-  const log = useRef<HTMLDivElement | null>(null);
-  const mentions = useMentions(agents);
-  mentions.useCaretRestore(text);
-  const { state, setState, loaded, error, setError } = useStream(`/threads/${threadId}/messages`);
-  const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
-  const mentionNames = useMemo(() => agents.map((agent) => agent.name), [agents]);
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
-
-  async function send() {
-    if (!text.trim()) return;
-    try {
-      setError(null);
-      // One route for both kinds: a room thread dispatches by mention, a direct one
-      // to its own agent. The panel does not need to know which.
-      await api.post(`/threads/${threadId}/messages`, { text });
-      setText(""); mentions.close();
-      setState((current) => ({ ...current, items: [...current.items, { message_id: `pending-${Date.now()}`, author_type: "user", author_id: "", text, created: Date.now() / 1000 }] }));
-    } catch (exception) { setError(exception); }
-  }
-
-  const author = (message: Message) => message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id;
-  const body = (message: Message) => <MessageBody message={message} mentions={mentionNames} />;
-  const posts: Post[] = state.items.map((message) => ({
-    id: message.message_id, author: author(message), time: message.created, body: body(message), message, text: message.text,
-  }));
-
-  return <aside className="card thread-panel">
-    <div className="chat-header">
-      <div className="chat-heading">
-        <h2>Thread</h2>
-        <p className="topic">{state.thread?.status === "compacted" ? "Archived — the next reply revives it from the agent's own summary." : "Its own Pi session, separate from the main stream."}</p>
-      </div>
-      <IconButton icon="cross" label="Close thread" onClick={onClose} />
-    </div>
-    {state.parent && <div className="thread-parent">
-      <div className="chat-meta"><span className="chat-author">{author(state.parent)}</span><span className="chat-time">{clockTime(state.parent.created)}</span></div>
-      {body(state.parent)}
-    </div>}
-    <div className="chat-body"><ChatStream posts={posts} streamRef={log} empty={loaded ? "No replies yet." : <Spinner label="Loading replies" />} /></div>
-    <div>
-      {Boolean(error) && <div className="chat-composer"><Banner tone="danger" onDismiss={() => setError(null)}>{errorMessage(error)}</Banner></div>}
-      <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={mentions.input} extra={mentions.menu(text, setText)}
-        onCaret={mentions.trackCaret} onKeyDown={(event) => mentions.keyDown(event, text, setText)} onBlur={mentions.close}
-        placeholder="Reply in thread" hint={<><b>@</b> mentions · <b>Enter</b> sends</>} />
-    </div>
-  </aside>;
-}
-
 /** Naming a new room, in the shared dialog rather than a browser prompt. */
 function NewRoomDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (name: string) => Promise<void> }) {
   const [name, setName] = useState("");
@@ -731,14 +882,21 @@ function NewRoomDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (
 }
 
 /**
+ * Chat: a rail of rooms and agents, and whatever is open beside it.
+ *
+ * A conversation is a thread from its first message. The main stream of a room or a
+ * direct message is the list of those conversations, and everything said after the
+ * opening line lives inside one — so replying continues a context instead of adding to
+ * an endless transcript, and starting something else is a deliberate act.
+ *
  * @param open Where to land, for a link from elsewhere in the app — a scheduled run's
- *   report is on its agent's stream, and the thread that resumes it hangs off that.
+ *   report is on its agent's stream, and the conversation that resumes it hangs off that.
  */
-function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { agentId: string; threadId?: string } }) {
+export function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { agentId: string; threadId?: string } }) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [target, setTarget] = useState<ChatTarget | null>(open ? { kind: "agent", id: open.agentId } : null);
-  const [thread, setThread] = useState(open?.threadId ?? "");
+  const [topic, setTopic] = useState(open?.threadId ?? "");
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [activity, setActivity] = useState<ChatActivity>({ rooms: [], agents: [] });
@@ -783,19 +941,17 @@ function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { ag
     setSeen(next);
   }, [targetKey, totals, seen]);
 
-  // Opening a thread creates it if the message does not have one yet.
-  async function openThread(message: Message) {
-    try {
-      const opened = message.thread ?? await api.post<Thread>(`/messages/${message.message_id}/threads`);
-      setThread(opened.thread_id);
-    } catch (exception) { setError(exception); }
+  function choose(next: ChatTarget) {
+    setTarget(next);
+    // Switching rooms or agents lands on that conversation's list, not on a topic from
+    // the last one.
+    setTopic("");
   }
 
   async function createRoom(name: string) {
     const created = await api.post<Room>("/rooms", { name });
     setRooms((current) => [...current, created]);
-    setTarget({ kind: "room", id: created.room_id });
-    setThread("");
+    choose({ kind: "room", id: created.room_id });
     setCreating(false);
     toast(<>Room <b>#{created.name}</b> created</>);
   }
@@ -809,11 +965,11 @@ function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { ag
   return <section className="page-full">
     <PageHeader
       title="Chat"
-      description="Talk to an agent directly or bring several together in a room. Each agent keeps its own conversation context, and any message can carry a thread with a session of its own."
+      description="Talk to an agent directly or bring several together in a room. Every message starts a conversation of its own, with its own session, and replies stay inside it."
       actions={<button className="btn-secondary btn-sm" onClick={() => setCreating(true)}><Icon name="plus" /> New room</button>}
     />
     <ErrorNotice error={error} />
-    <div className={`chat-shell ${thread ? "with-thread" : ""}`}>
+    <div className="chat-shell">
       <aside className="card chat-rail">
         {rooms.length + agents.length > SEARCHABLE_AT
           && <SearchField value={query} onChange={setQuery} placeholder="Search conversations" shortcut={false} />}
@@ -821,12 +977,12 @@ function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { ag
           <span>Rooms</span>
           <IconButton icon="plus" label="New room" onClick={() => setCreating(true)} className="btn-sm" />
         </div>
-        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "room", id: item.room_id }); setThread(""); }}><span className="hash">#</span><span className="label">{item.name}</span><Unread count={unread(`room:${item.room_id}`)} /></button>)}
+        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => choose({ kind: "room", id: item.room_id })}><span className="hash">#</span><span className="label">{item.name}</span><Unread count={unread(`room:${item.room_id}`)} /></button>)}
         {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}
         <div className="rail-heading"><span>Direct messages</span><span className="count">{shownAgents.length}</span></div>
         {shownAgents.map((item) => {
           const state = presenceOf(item);
-          return <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "agent", id: item.agent_id }); setThread(""); }}>
+          return <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => choose({ kind: "agent", id: item.agent_id })}>
             <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} title={`${item.name} is ${state.label.toLowerCase()}`} />
             <span className="label">{item.name}</span>
             <Unread count={unread(`agent:${item.agent_id}`)} />
@@ -834,10 +990,27 @@ function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { ag
         })}
         {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
-      {activeRoom ? <RoomChat key={activeRoom.room_id} room={activeRoom} agents={agents} onThread={openThread} />
-        : activeAgent ? <AgentChat key={activeAgent.agent_id} agent={activeAgent} agents={agents} onThread={openThread} action={<button className="btn-secondary btn-sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>} />
-        : <div className="card chat-main"><div className="chat-blank">Pick a room or an agent on the left to start talking.</div></div>}
-      {thread && <ThreadPanel key={thread} threadId={thread} agents={agents} onClose={() => setThread("")} />}
+
+      {topic
+        ? <TopicView
+            key={topic}
+            threadId={topic}
+            agent={activeAgent ?? undefined}
+            agents={agents}
+            back={() => setTopic("")}
+            action={activeAgent ? <button className="btn-secondary btn-sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button> : undefined}
+          />
+        : activeRoom || activeAgent
+          ? <TopicList
+              key={targetKey}
+              scope={activeRoom ? { kind: "room", id: activeRoom.room_id } : { kind: "agent", id: activeAgent!.agent_id }}
+              agent={activeAgent ?? undefined}
+              room={activeRoom ?? undefined}
+              agents={agents}
+              manage={manage}
+              onOpen={setTopic}
+            />
+          : <div className="card chat-main"><div className="chat-blank">Pick a room or an agent on the left to start talking.</div></div>}
     </div>
     {creating && <NewRoomDialog onClose={() => setCreating(false)} onCreate={createRoom} />}
   </section>;
@@ -2584,4 +2757,6 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<ToastProvider><App /></ToastProvider>);
+// Guarded so the module can be imported by a test without mounting the whole console.
+const host = document.getElementById("root");
+if (host) createRoot(host).render(<ToastProvider><App /></ToastProvider>);

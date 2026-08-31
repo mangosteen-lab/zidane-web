@@ -953,7 +953,6 @@ table { width: 100%; border-collapse: collapse; }
   display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: var(--s4);
   height: calc(100vh - 168px); min-height: 440px;
 }
-.chat-shell.with-thread { grid-template-columns: 232px minmax(0, 1fr) minmax(0, 21rem); }
 
 .chat-rail { display: flex; flex-direction: column; gap: 1px; padding: var(--s3); overflow-y: auto; }
 .chat-rail .search-field { max-width: none; margin-bottom: var(--s2); }
@@ -1074,18 +1073,29 @@ table { width: 100%; border-collapse: collapse; }
 .msg-action .icon { width: 14px; height: 14px; }
 .msg-action.done { color: var(--ok); }
 
-/* A reply count is a door, so it is shaped like one: a row you can hit, not a word. */
-.thread-link {
+/* A row in the conversation list is a door, so it is shaped like one: something you can
+   hit, carrying how much has happened behind it. */
+.topic-open {
   display: inline-flex; align-items: center; gap: 6px;
   margin-top: var(--s1); padding: 2px var(--s2) 2px 6px; height: auto;
   border: 1px solid transparent; border-radius: var(--radius-sm);
   background: none; color: var(--accent); font-size: var(--text-sm); font-weight: 600;
 }
-.thread-link .icon { width: 14px; height: 14px; }
-.thread-link .muted { font-weight: 400; }
-.thread-link:hover:not(:disabled) {
+.topic-open .icon { width: 14px; height: 14px; }
+.topic-open .muted { font-weight: 400; }
+.topic-open:hover:not(:disabled) {
   background: var(--accent-soft); border-color: var(--accent-border);
 }
+
+/* A `$skill` command, as it was typed and as the agent will resolve it. */
+.command-chip {
+  display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline;
+  margin-right: 6px; padding: 1px 6px;
+  border: 1px solid var(--accent-border); border-radius: var(--radius-xs);
+  background: var(--accent-soft); color: var(--accent);
+  font-family: var(--mono); font-size: var(--text-sm); font-weight: 600;
+}
+.command-chip .icon { width: 12px; height: 12px; }
 
 /* An `@name` that names a real agent. Tinted rather than merely bold: in a room the
    mention decides who the message reaches, so it should be findable without reading. */
@@ -1173,16 +1183,12 @@ table { width: 100%; border-collapse: collapse; }
 .mention-menu button.active, .mention-menu button:hover:not(:disabled) {
   background: var(--accent-soft); color: var(--accent);
 }
-.mention-menu .hint { margin-left: auto; font-size: var(--text-xs); color: var(--muted); }
-.mention-menu button.active .hint, .mention-menu button:hover .hint { color: inherit; opacity: 0.8; }
-
-/* A thread hangs off a message and opens beside the stream: the main conversation
-   stays put and keeps its place. */
-.thread-panel {
-  display: grid; grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr) auto; padding: 0; overflow: hidden; min-width: 0;
+.mention-menu .icon { width: 14px; height: 14px; color: var(--accent); flex: none; }
+.mention-menu .hint {
+  margin-left: auto; font-size: var(--text-xs); color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%;
 }
-.thread-parent { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.mention-menu button.active .hint, .mention-menu button:hover .hint { color: inherit; opacity: 0.8; }
 
 /* --- markdown in a message --- */
 
@@ -1240,10 +1246,6 @@ table { width: 100%; border-collapse: collapse; }
 .md-table th { background: var(--surface-2); color: var(--text); font-weight: 600; font-size: var(--text-sm); }
 .md-table tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
 
-@media (max-width: 1200px) {
-  .chat-shell.with-thread { grid-template-columns: 232px minmax(0, 1fr); }
-  .thread-panel { grid-column: 1 / -1; max-height: 60vh; }
-}
 @media (max-width: 900px) {
   /* One column, and the conversation keeps the room the composer needs: the page
      itself must not scroll just to reach the box you type in. */

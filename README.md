@@ -6,6 +6,11 @@ It provides:
 
 - email sign-up/sign-in, personal account details, and agent registration API keys;
 - full-page per-agent management, editable basic information, capacity/resource telemetry, and logs;
+- conversation-first chat: every message opens a topic of its own — a thread with its
+  own Pi session — so replies continue one context and the main stream is the list of
+  conversations rather than a single endless transcript;
+- `$skill` commands in the composer, completed from the agent's installed skills and
+  resolved on the agent (`$pr-fill https://github.com/owner/repo/pull/13764`);
 - direct streaming chat and multi-agent rooms using `@all` or `@agent-name`, with
   agent replies rendered as Markdown and the transcript rebuilt from stored agent
   events, so leaving and reopening the panel keeps the conversation; direct chat is one

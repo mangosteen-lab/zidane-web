@@ -93,3 +93,37 @@ export function unreadCount(
 ): number {
   return Math.max(0, (totals[key] ?? 0) - (seen[key] ?? 0));
 }
+
+/* ------------------------------------------------------------- $commands
+ *
+ * A message may open with `$skill args…`, which tells the agent to do the work with
+ * that skill. The agent is what resolves it — it owns the skills and knows which are
+ * installed — so everything here is presentation: completing the name while it is
+ * typed, and showing it as a command once it has been sent.
+ *
+ * Deliberately strict about where it may appear: only as the first thing in a message,
+ * which is the same rule the agent applies. A dollar anywhere else is ordinary text.
+ */
+
+/** `PR_Fill`, `pr-fill`, and `pr fill` are one name; matching uses this form. */
+export function commandKey(value: string): string {
+  return String(value ?? "").trim().toLowerCase().replace(/[\s_]+/g, "-");
+}
+
+/**
+ * The command being typed at the caret, or null.
+ *
+ * Only while the caret sits at the end of a leading `$word` — once there is a space
+ * after it the name is settled and the completion menu has nothing left to offer.
+ */
+export function commandToken(value: string, caret: number): string | null {
+  const before = String(value ?? "").slice(0, caret);
+  const match = /^[ \t]*\$([A-Za-z][A-Za-z0-9._-]*)?$/.exec(before);
+  return match ? match[1] ?? "" : null;
+}
+
+/** A sent message's command and the rest of what was written, or null for ordinary text. */
+export function splitCommand(text: string): { name: string; rest: string } | null {
+  const match = /^[ \t]*\$([A-Za-z][A-Za-z0-9._-]*)[ \t]*([\s\S]*)$/.exec(String(text ?? ""));
+  return match ? { name: match[1], rest: match[2].trim() } : null;
+}

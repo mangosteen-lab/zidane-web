@@ -231,6 +231,18 @@ auto-dismiss. Anything a person must act on is a `Banner` or a dialog.
 Initials on a tone derived deterministically from the name, so an agent keeps one colour
 everywhere and between sessions. Sizes `xs · sm · md · lg`; `md` (30px) in dense contexts.
 
+### Chat conversations
+
+Chat is a list of conversations, not a transcript. A room or a direct message shows the
+topics opened on it (`TopicList`); opening one shows that conversation and nothing else
+(`TopicView`). The rules that follow from it:
+
+- the composer always says where the message is going — "Start a conversation with Jeff
+  Dean" on a list, "Reply in <topic>" inside one;
+- a row carries how much is behind it (`.topic-open`: `6 replies · Last reply 4:50 PM`);
+- a `$skill` command renders as a chip (`.command-chip`), never as raw text;
+- leaving a conversation is one control in the header, in the place a back link goes.
+
 ### Copy — `CopyButton`, `CopyableId`
 
 Any identifier a person might need elsewhere is copyable: user ID, key prefix, agent ID,
