@@ -58,3 +58,38 @@ export function dayLabel(seconds: number, now: number = Date.now()): string {
     ...(day.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
   });
 }
+
+/** What `/chat/activity` answers: a running total per conversation, and when it moved. */
+export type ChatActivity = {
+  rooms: { room_id: string; messages: number; last_message_at: number | null }[];
+  agents: { agent_id: string; messages: number; last_message_at: number | null }[];
+};
+
+/**
+ * Every conversation's incoming total, under one key space.
+ *
+ * A room and an agent could share an id without the prefix, and the browser stores read
+ * state under these same keys — so they have to be unambiguous.
+ */
+export function conversationTotals(activity: ChatActivity): Record<string, number> {
+  const totals: Record<string, number> = {};
+  for (const room of activity.rooms ?? []) totals[`room:${room.room_id}`] = room.messages;
+  for (const agent of activity.agents ?? []) totals[`agent:${agent.agent_id}`] = agent.messages;
+  return totals;
+}
+
+/**
+ * How much of a conversation has not been read.
+ *
+ * Clamped at nothing: a conversation whose history was deleted has a total lower than
+ * the count that was read, and a negative badge is worse than no badge. A conversation
+ * never opened counts as entirely unread, which is what makes a new agent announce
+ * itself rather than sit silently at zero.
+ */
+export function unreadCount(
+  totals: Record<string, number>,
+  seen: Record<string, number>,
+  key: string,
+): number {
+  return Math.max(0, (totals[key] ?? 0) - (seen[key] ?? 0));
+}

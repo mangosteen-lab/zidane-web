@@ -2,14 +2,17 @@ import { Fragment, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } 
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { AccountSchedule } from "./components/accountSchedule";
+import { CopyButton, OverflowMenu, useCopy } from "./components/controls";
+import { Icon } from "./components/icons";
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
-import { avatarTone, clockTime, dayLabel, initials, opensNewDay, sameBlock } from "./lib/chatFormat";
+import { avatarTone, ChatActivity, clockTime, conversationTotals, dayLabel, initials, opensNewDay, sameBlock, unreadCount } from "./lib/chatFormat";
+import { EMOJI, emojiLabel, searchEmoji } from "./lib/emoji";
 import { defaultModelSelection, modelCatalogFromCapabilities } from "./lib/modelCatalog";
-import { DEFAULT_SCOPE, Scope, describeScope, toggleAgent, visibleToAgent } from "./lib/scope";
-import { Markdown } from "./lib/markdown";
+import { DEFAULT_SCOPE, Scope, Visibility, describeScope, scopeOf, toggleAgent, visibleToAgent } from "./lib/scope";
+import { Markdown, MentionText } from "./lib/markdown";
 import { Turn, conversationFromEvents } from "./lib/conversation";
 
 type Agent = {
@@ -50,7 +53,12 @@ type Article = {
   knowledge_id: string; parent_id: string | null; name: string; description: string;
   tags: string[]; content: string; assets: string[];
 } & Scope & { updated_at: number };
-type Message = { message_id: string; author_type: string; author_id: string; text: string; created: number; thread?: Thread | null };
+type Message = {
+  message_id: string; author_type: string; author_id: string; text: string; created: number;
+  thread?: Thread | null;
+  // Set only on a message the control plane generated — today, a scheduled run's report.
+  kind?: string | null; outcome?: string | null; subject?: string | null; duration?: string | null;
+};
 type Memory = { id: string; text: string; tags: string[]; sensitivity: string; expires_at?: number };
 type AgentKey = { key_id: string; name: string; prefix: string; created_at: number; revoked: boolean };
 
@@ -61,6 +69,41 @@ function ErrorBanner({ value }: { value: unknown }) {
 
 function formatTime(value?: number) {
   return value ? new Date(value * (value < 10_000_000_000 ? 1000 : 1)).toLocaleString() : "—";
+}
+
+/** `Aug 20, 2026` — a date a person reads, rather than a locale's numeric stamp. */
+function formatDay(value?: number) {
+  if (!value) return "—";
+  return new Date(value * (value < 10_000_000_000 ? 1000 : 1))
+    .toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** The same date with a clock time: `Aug 20, 2026 · 4:21 PM`. */
+function formatStamp(value?: number) {
+  if (!value) return "—";
+  const at = new Date(value * (value < 10_000_000_000 ? 1000 : 1));
+  return `${formatDay(value)} · ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+}
+
+/**
+ * How long ago, while that is the useful answer.
+ *
+ * A week out, "37 days ago" is arithmetic nobody asked for and the date is what someone
+ * is actually looking for, so it switches back to one.
+ */
+function formatAgo(value?: number) {
+  if (!value) return "—";
+  const at = value * (value < 10_000_000_000 ? 1000 : 1);
+  const seconds = Math.round((Date.now() - at) / 1000);
+  if (seconds < 0) return formatStamp(value);
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.round(hours / 24);
+  if (days <= 7) return `${days} day${days === 1 ? "" : "s"} ago`;
+  return formatStamp(value);
 }
 
 function formatDuration(seconds?: number) {
@@ -132,11 +175,62 @@ function Login({ ready }: { ready: () => void }) {
 }
 
 /** One entry in a chat stream, already resolved to who said it and when. */
-type Post = { id: string; author: string; time: number; body: ReactNode; message?: Message };
+type Post = { id: string; author: string; time: number; body: ReactNode; message?: Message; text?: string };
+
+/**
+ * A message's text.
+ *
+ * What the account wrote is shown verbatim — it is not the model's markdown, and a stray
+ * asterisk in a shell command should stay an asterisk. Both kinds get their mentions
+ * marked, because who a message reaches is the thing you scan a room for.
+ *
+ * A message the control plane generated says so in its `kind`, and is drawn as an event
+ * rather than as speech: nobody wrote it, and in a long history the thing you are
+ * looking for is usually the run that failed, not the sentence about it.
+ */
+function MessageBody({ message, mentions }: { message: Message; mentions: string[] }) {
+  if (message.kind === "task_report") return <TaskEvent message={message} mentions={mentions} />;
+  return <div className="chat-text">
+    {message.author_type === "user"
+      ? <MentionText text={message.text} mentions={mentions} />
+      : <Markdown text={message.text} mentions={mentions} />}
+  </div>;
+}
+
+/** A scheduled run's report: its outcome in the edge, its own report inside. */
+function TaskEvent({ message, mentions }: { message: Message; mentions: string[] }) {
+  const failed = message.outcome === "error";
+  // The headline is the first line the server wrote; the report is everything after it.
+  const [headline, ...rest] = message.text.split("\n");
+  const report = rest.join("\n").trim();
+  return <div className={`task-event ${failed ? "bad" : "ok"}`}>
+    <div className="task-event-head">
+      <Icon name={failed ? "cross" : "check"} className="task-event-icon" />
+      <b>Scheduled task {failed ? "failed" : "completed"}</b>
+      {message.duration && <span className="muted small">{message.duration}</span>}
+    </div>
+    {message.subject && <div className="task-event-subject">{message.subject}</div>}
+    <div className="chat-text">{report
+      ? <Markdown text={report} mentions={mentions} />
+      : <span className="muted small">{headline}</span>}</div>
+  </div>;
+}
+
+/** Copy a message's text, from the row it belongs to. */
+function CopyMessage({ text }: { text: string }) {
+  const { copied, copy } = useCopy();
+  return <button
+    className={`msg-action${copied ? " done" : ""}`}
+    onClick={() => void copy(text)}
+    title={copied ? "Copied" : "Copy message text"}
+    aria-label="Copy message text"
+  ><Icon name={copied ? "check" : "copy"} /></button>;
+}
 
 function Avatar({ name, size }: { name: string; size?: "sm" }) {
   const broadcast = name === "all";
-  return <span className={`chat-avatar ${size ?? ""} ${broadcast ? "all" : `tone-${avatarTone(name)}`}`}>
+  const you = name === "You";
+  return <span className={`chat-avatar ${size ?? ""} ${broadcast ? "all" : you ? "you" : `tone-${avatarTone(name)}`}`}>
     {broadcast ? "@" : initials(name)}
   </span>;
 }
@@ -158,9 +252,18 @@ function ChatStream({ posts, empty, streamRef, onScroll, trailing, onThread }: {
             {!grouped && <div className="chat-meta"><span className="chat-author">{post.author}</span><span className="chat-time">{clockTime(post.time)}</span></div>}
             {post.body}
             {/* Slack shows a reply count only once there is one to show. */}
-            {post.message?.thread && (post.message.thread.reply_count ?? 0) > 0 && <button className="thread-link" onClick={() => onThread?.(post.message!)}>{post.message.thread.reply_count} {post.message.thread.reply_count === 1 ? "reply" : "replies"}{post.message.thread.status === "compacted" && " · archived"}</button>}
+            {post.message?.thread && (post.message.thread.reply_count ?? 0) > 0 && <button className="thread-link" onClick={() => onThread?.(post.message!)}>
+              <Icon name="thread" />
+              <span>{post.message.thread.reply_count} {post.message.thread.reply_count === 1 ? "reply" : "replies"}</span>
+              <span className="muted">Last reply {clockTime(post.message.thread.last_activity)}</span>
+              {post.message.thread.status === "compacted" && <span className="muted">· archived</span>}
+            </button>}
           </div>
-          {onThread && post.message && <button className="msg-action" onClick={() => onThread(post.message!)} title="Reply in thread" aria-label="Reply in thread">💬</button>}
+          {/* Slack's hover rail: what you can do to this message, out of the way until wanted. */}
+          {post.message && <div className="msg-actions">
+            {onThread && <button className="msg-action" onClick={() => onThread(post.message!)} title="Reply in thread" aria-label="Reply in thread"><Icon name="thread" /></button>}
+            <CopyMessage text={post.text ?? post.message.text} />
+          </div>}
         </div>
       </Fragment>;
     })}
@@ -168,11 +271,64 @@ function ChatStream({ posts, empty, streamRef, onScroll, trailing, onThread }: {
   </div>;
 }
 
-function ChatHeader({ title, hash, topic, badge, actions }: { title: string; hash?: boolean; topic: string; badge?: ReactNode; actions?: ReactNode }) {
+/**
+ * Which conversation this is, pinned above the stream.
+ *
+ * Identity on the left — a mark, the name, and presence where presence is a fact —
+ * with the conversation's own controls on the right. It stays put while the transcript
+ * scrolls: in a long history the one thing you must not lose is who you are talking to.
+ */
+function ChatHeader({ title, hash, topic, avatar, badge, actions }: {
+  title: string; hash?: boolean; topic: ReactNode; avatar?: ReactNode; badge?: ReactNode; actions?: ReactNode;
+}) {
   return <header className="chat-header">
-    <div><h2>{hash && <span className="hash">#</span>}{title}{badge}</h2><p className="topic">{topic}</p></div>
-    <div className="row">{actions}</div>
+    {avatar}
+    <div className="chat-heading">
+      <h2>{hash && <span className="hash">#</span>}{title}{badge}</h2>
+      <p className="topic">{topic}</p>
+    </div>
+    <div className="row chat-header-actions">{actions}</div>
   </header>;
+}
+
+/** Presence as a word and a dot, not as a colour alone. */
+function PresencePill({ agent }: { agent: Agent }) {
+  const state = agent.working ? "RUNNING" : agent.online ? "ONLINE" : "OFFLINE";
+  const label = agent.working ? "Thinking" : agent.online ? "Online" : "Offline";
+  return <span className={`badge state-pill ${state}`}>
+    <span className={`dot ${agent.online ? "ONLINE" : "OFFLINE"}`} aria-hidden="true" />
+    {label}
+  </span>;
+}
+
+/**
+ * Search within the conversation on screen.
+ *
+ * Client-side over what is already loaded — a stream is held in full, so filtering it
+ * is faster than asking for it again, and nothing about what is stored changes.
+ */
+function ChatSearch({ value, setValue, label }: { value: string; setValue: (next: string) => void; label: string }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLInputElement | null>(null);
+  useEffect(() => { if (open) box.current?.focus(); }, [open]);
+  if (!open && !value) {
+    return <button className="sm icon-only" onClick={() => setOpen(true)} title={`Search ${label}`} aria-label={`Search ${label}`}><Icon name="search" /></button>;
+  }
+  return <label className="search-field chat-search">
+    <Icon name="search" className="search-icon" />
+    <input
+      ref={box} value={value} placeholder={`Search ${label}`} aria-label={`Search ${label}`}
+      onChange={(event) => setValue(event.target.value)}
+      onKeyDown={(event) => { if (event.key === "Escape") { setValue(""); setOpen(false); } }}
+      onBlur={() => { if (!value) setOpen(false); }}
+    />
+  </label>;
+}
+
+/** Back to the newest, for a reader who has scrolled away from it. */
+function JumpToLatest({ show, onClick }: { show: boolean; onClick: () => void }) {
+  if (!show) return null;
+  return <button className="jump-latest sm" onClick={onClick}>↓ New messages</button>;
 }
 
 /** Mention completion, shared by every composer that dispatches to agents. */
@@ -228,6 +384,52 @@ function useMentions(agents: Agent[]) {
   };
 }
 
+/**
+ * The emoji picker.
+ *
+ * Curated rather than complete: a full set is a megabyte of data and a dependency, and
+ * what a conversation with a build agent reaches for is a couple of hundred. Search runs
+ * on keywords, so "ship" finds 🚀 without anyone knowing it is called "rocket".
+ */
+function EmojiPicker({ onPick, onClose }: { onPick: (emoji: string) => void; onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const box = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const away = (event: MouseEvent) => { if (box.current && !box.current.contains(event.target as Node)) onClose(); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", escape); };
+  }, [onClose]);
+
+  const found = searchEmoji(query);
+  const groups = query.trim() ? [{ name: `${found.length} match${found.length === 1 ? "" : "es"}`, items: found }] : EMOJI;
+  const button = ([symbol, keywords]: [string, string]) => <button
+    type="button" key={symbol} className="emoji" title={emojiLabel(keywords)}
+    // onMouseDown, not onClick: a click blurs the composer first, and the caret with it.
+    onMouseDown={(event) => { event.preventDefault(); onPick(symbol); }}
+  >{symbol}</button>;
+
+  return <div className="emoji-picker" ref={box}>
+    <input
+      className="emoji-search" value={query} autoFocus placeholder="Search emoji"
+      onChange={(event) => setQuery(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || !found.length) return;
+        event.preventDefault();
+        onPick(found[0][0]);
+      }}
+    />
+    <div className="emoji-scroll">
+      {groups.map((group) => <div className="emoji-group" key={group.name}>
+        <div className="emoji-heading">{group.name}</div>
+        <div className="emoji-grid">{group.items.map(button)}</div>
+      </div>)}
+      {query.trim() && !found.length && <div className="empty small">Nothing matches “{query.trim()}”.</div>}
+    </div>
+  </div>;
+}
+
 /** The bordered composer box: textarea above, hint and Send below. */
 function Composer({ value, setValue, onSend, disabled, placeholder, hint, extra, inputRef, onKeyDown, onCaret, onBlur }: {
   value: string; setValue: (next: string) => void; onSend: () => void; disabled?: boolean;
@@ -237,10 +439,34 @@ function Composer({ value, setValue, onSend, disabled, placeholder, hint, extra,
   onCaret?: (value: string, caret: number) => void;
   onBlur?: () => void;
 }) {
+  const [picking, setPicking] = useState(false);
+  const box = useRef<HTMLTextAreaElement | null>(null);
+  // The composer's own ref and the caller's both have to reach the textarea: mention
+  // completion drives it from outside, and the emoji picker needs the caret inside.
+  const attach = (node: HTMLTextAreaElement | null) => {
+    box.current = node;
+    if (typeof inputRef === "function") inputRef(node);
+    else if (inputRef) (inputRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = node;
+  };
+
+  /** Drop an emoji where the caret is, and leave the caret after it. */
+  function insert(emoji: string) {
+    const node = box.current;
+    const at = node ? node.selectionStart : value.length;
+    const next = `${value.slice(0, at)}${emoji}${value.slice(node ? node.selectionEnd : value.length)}`;
+    setValue(next);
+    setPicking(false);
+    requestAnimationFrame(() => {
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(at + emoji.length, at + emoji.length);
+    });
+  }
+
   return <div className="chat-composer">
     {extra}
     <div className="composer-box">
-      <textarea ref={inputRef} value={value} placeholder={placeholder}
+      <textarea ref={attach} value={value} placeholder={placeholder} rows={3}
         onChange={(event) => { setValue(event.target.value); onCaret?.(event.target.value, event.target.selectionStart); }}
         onClick={(event) => onCaret?.(value, event.currentTarget.selectionStart)}
         onBlur={onBlur}
@@ -248,7 +474,20 @@ function Composer({ value, setValue, onSend, disabled, placeholder, hint, extra,
           if (onKeyDown) { onKeyDown(event); if (event.defaultPrevented) return; }
           if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); onSend(); }
         }} />
-      <div className="composer-bar"><span className="composer-hint">{hint}</span><button className="primary sm" onClick={onSend} disabled={disabled || !value.trim()}>Send</button></div>
+      <div className="composer-bar">
+        <div className="composer-tools">
+          <button
+            className={`composer-tool${picking ? " on" : ""}`}
+            onClick={() => setPicking(!picking)}
+            aria-expanded={picking}
+            title="Emoji"
+            aria-label="Insert an emoji"
+          ><Icon name="smiley" /></button>
+          {picking && <EmojiPicker onPick={insert} onClose={() => setPicking(false)} />}
+        </div>
+        <span className="composer-hint">{hint}</span>
+        <button className="accent sm" onClick={onSend} disabled={disabled || !value.trim()}>Send</button>
+      </div>
     </div>
   </div>;
 }
@@ -272,8 +511,11 @@ function useStream(path: string) {
 }
 
 /** Direct messages with an agent: one flat stream, threads hanging off messages. */
-function AgentChat({ agent, action, onThread }: { agent: Agent; action?: ReactNode; onThread: (message: Message) => void }) {
+function AgentChat({ agent, agents, action, onThread }: { agent: Agent; agents: Agent[]; action?: ReactNode; onThread: (message: Message) => void }) {
   const [text, setText] = useState("");
+  const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
+  const [find, setFind] = useState("");
+  const [behind, setBehind] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const log = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
@@ -292,7 +534,16 @@ function AgentChat({ agent, action, onThread }: { agent: Agent; action?: ReactNo
   useEffect(() => { if (pinned.current && log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items, turns]);
   function trackScroll() {
     const node = log.current;
-    if (node) pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+    if (!node) return;
+    pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+    if (pinned.current) setBehind(false);
+  }
+  // Something arrived while the reader was up in the history: say so rather than yank
+  // them to the bottom mid-sentence.
+  useEffect(() => { if (!pinned.current) setBehind(true); }, [state.items.length]);
+  function toLatest() {
+    pinned.current = true; setBehind(false);
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }
   async function send() {
     if (!text.trim()) return;
@@ -304,19 +555,32 @@ function AgentChat({ agent, action, onThread }: { agent: Agent; action?: ReactNo
     } catch (exception) { setError(exception); }
   }
   const live = turns.find((turn) => turn.status === "running");
-  const posts: Post[] = state.items.map((message) => ({
+  const needle = find.trim().toLowerCase();
+  const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
+  const posts: Post[] = visible.map((message) => ({
     id: message.message_id, author: message.author_type === "user" ? "You" : agent.name,
-    time: message.created, message,
-    body: <div className="chat-text">{message.author_type === "user" ? message.text : <Markdown text={message.text} />}</div>,
+    time: message.created, message, text: message.text,
+    body: <MessageBody message={message} mentions={mentionNames} />,
   }));
-  if (live) posts.push({ id: `${live.delivery_id}-live`, author: agent.name, time: live.created, body: <div className="chat-text">{live.answer ? <Markdown text={live.answer} /> : <span className="muted">Working…</span>}</div> });
+  if (live && !needle) posts.push({ id: `${live.delivery_id}-live`, author: agent.name, time: live.created, body: <div className="chat-text">{live.answer ? <Markdown text={live.answer} mentions={mentionNames} /> : <span className="muted">Working…</span>}</div> });
 
   return <section className="card chat-main">
-    <ChatHeader title={agent.name} topic="Direct messages. Reply in thread to give a message its own Pi session."
-      badge={<span className={`badge ${agent.working ? "RUNNING" : agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.working ? "THINKING" : agent.online ? "ONLINE" : "OFFLINE"}</span>}
-      actions={action} />
-    <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} onThread={onThread}
-      empty={loaded ? <>No messages with <b>{agent.name}</b> yet.</> : "Loading…"} />
+    <ChatHeader
+      title={agent.name}
+      avatar={<Avatar name={agent.name} />}
+      badge={<PresencePill agent={agent} />}
+      topic={<>{agent.description || "Direct message"} <span className="dim">· Reply in thread to give a message its own Pi session</span></>}
+      actions={<><ChatSearch value={find} setValue={setFind} label={agent.name} />{action}</>} />
+    <div className="chat-body">
+      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} onThread={onThread}
+        empty={!loaded ? "Loading…" : needle ? <>Nothing in this conversation matches “{find.trim()}”.</> : <div className="chat-start">
+          <Avatar name={agent.name} />
+          <b>{agent.name}</b>
+          {agent.description && <span className="muted small">{agent.description}</span>}
+          <span className="muted small">Ask it to look at something, or start a thread on any reply to give that work its own session.</span>
+        </div>} />
+      <JumpToLatest show={behind} onClick={toLatest} />
+    </div>
     <div><ErrorBanner value={error} />
       <Composer value={text} setValue={setText} onSend={() => void send()} disabled={!agent.online}
         placeholder={`Message ${agent.name}`}
@@ -456,7 +720,7 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
   useEffect(() => { const load = () => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError); load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, [agentId]);
   if (error && !agent) return <section><button onClick={() => navigate("fleet")}>← Agents</button><ErrorBanner value={error} /></section>;
   if (!agent) return <section><div className="empty">Loading agent…</div></section>;
-  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "schedule" ? <AgentSchedule agent={agent} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : <AgentTransfer agent={agent} />;
+  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} /> : active === "monitor" ? <AgentMonitor agent={agent} /> : active === "resources" ? <AgentResources agent={agent} /> : active === "schedule" ? <AgentSchedule agent={agent} resume={(threadId) => navigate(`chat/${agent.agent_id}/${threadId}`)} /> : active === "memory" ? <AgentMemory agent={agent} /> : active === "models" ? <AgentModels agent={agent} /> : <AgentTransfer agent={agent} />;
   return <section><div className="page-head agent-head"><div><button className="sm" onClick={() => navigate("fleet")}>← Agents</button><h1>{agent.name}</h1><div className="sub"><span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span> <span className="mono">{agent.agent_id}</span></div></div><button onClick={() => api.get<Agent>(`/agents/${agentId}`).then(setAgent).catch(setError)}>Refresh</button></div><ErrorBanner value={error} /><div className="agent-page-layout"><aside className="card agent-section-nav">{sections.map(([key, label]) => <button key={key} className={active === key ? "active" : ""} onClick={() => navigate(`agents/${agentId}/${key}`)}>{label}</button>)}</aside><article className="card agent-section-content">{content}</article></div></section>;
 }
 
@@ -487,9 +751,35 @@ function Fleet({ manage }: { manage: (agentId: string) => void }) {
 }
 
 type ChatTarget = { kind: "room"; id: string } | { kind: "agent"; id: string };
-
 // A search box only earns its space once the two lists stop fitting at a glance.
 const SEARCHABLE_AT = 8;
+
+const SEEN_KEY = "zidane.chat.seen";
+
+/**
+ * How much of each conversation has been read, kept in this browser.
+ *
+ * Read state is personal to a screen, not to an account: marking a room read on a laptop
+ * should not clear the badge on a phone that never showed it. What is stored is the
+ * *count* of incoming messages a conversation had when it was last looked at, and the
+ * server reports the running total — two integers cannot disagree about a clock, and a
+ * conversation whose history is deleted goes negative rather than stuck, which clamps to
+ * nothing.
+ */
+function readSeen(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") ?? {}; }
+  catch { return {}; }
+}
+
+function writeSeen(seen: Record<string, number>) {
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch { /* a full quota is not worth an error */ }
+}
+
+/** The badge on a rail row: a count, or nothing at all. */
+function Unread({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return <span className="unread" title={`${count} new message${count === 1 ? "" : "s"}`}>{count > 99 ? "99+" : count}</span>;
+}
 
 function RoomChat({ room, agents, onThread }: { room: Room; agents: Agent[]; onThread: (message: Message) => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -499,8 +789,12 @@ function RoomChat({ room, agents, onThread }: { room: Room; agents: Agent[]; onT
   const mentions = useMentions(agents);
   mentions.useCaretRestore(text);
   const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
+  const mentionNames = useMemo(() => agents.map((agent) => agent.name), [agents]);
+  const [find, setFind] = useState("");
+  const [behind, setBehind] = useState(false);
+  const pinned = useRef(true);
 
-  useEffect(() => { setText(""); mentions.close(); setMessages([]); }, [room.room_id]);
+  useEffect(() => { setText(""); setFind(""); mentions.close(); setMessages([]); pinned.current = true; }, [room.room_id]);
   useEffect(() => {
     const load = () => api.get<{items: Message[]}>(`/rooms/${room.room_id}/messages`)
       .then((result) => setMessages(result.items))
@@ -509,26 +803,53 @@ function RoomChat({ room, agents, onThread }: { room: Room; agents: Agent[]; onT
     const timer = setInterval(load, 900);
     return () => clearInterval(timer);
   }, [room.room_id]);
-  useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [messages]);
+  // Follow the newest only while the reader is already there; otherwise say something
+  // arrived and let them come back to it.
+  useEffect(() => {
+    if (pinned.current) { if (log.current) log.current.scrollTop = log.current.scrollHeight; }
+    else setBehind(true);
+  }, [messages]);
+  function trackScroll() {
+    const node = log.current;
+    if (!node) return;
+    pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+    if (pinned.current) setBehind(false);
+  }
+  function toLatest() {
+    pinned.current = true; setBehind(false);
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }
 
   async function send() {
     if (!text.trim()) return;
-    try { await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); mentions.close(); }
+    try { pinned.current = true; await api.post(`/rooms/${room.room_id}/messages`, { text }); setText(""); mentions.close(); }
     catch (exception) { setError(exception); }
   }
 
-  const posts: Post[] = messages.map((message) => ({
+  const needle = find.trim().toLowerCase();
+  const visible = needle ? messages.filter((message) => message.text.toLowerCase().includes(needle)) : messages;
+  const posts: Post[] = visible.map((message) => ({
     id: message.message_id,
     author: message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id,
     time: message.created,
     message,
-    body: <div className="chat-text">{message.author_type === "user" ? message.text : <Markdown text={message.text} />}</div>,
+    text: message.text,
+    body: <MessageBody message={message} mentions={mentionNames} />,
   }));
 
   return <section className="card chat-main">
-    <ChatHeader title={room.name} hash topic={`${agents.length} agent${agents.length === 1 ? "" : "s"} reachable — mention @all or an agent by name to dispatch.`} />
-    <ChatStream posts={posts} streamRef={log} onThread={onThread}
-      empty={<>Nothing said in <b>#{room.name}</b> yet.</>} />
+    <ChatHeader
+      title={room.name} hash
+      topic={<>{agents.length} agent{agents.length === 1 ? "" : "s"} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
+      actions={<ChatSearch value={find} setValue={setFind} label={`#${room.name}`} />} />
+    <div className="chat-body">
+      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} onThread={onThread}
+        empty={needle ? <>Nothing in this room matches “{find.trim()}”.</> : <div className="chat-start">
+          <b>No messages yet</b>
+          <span className="muted small">Start the conversation in <b>#{room.name}</b>. Mention <b>@all</b> or an agent by name to put it to work.</span>
+        </div>} />
+      <JumpToLatest show={behind} onClick={toLatest} />
+    </div>
     <div><ErrorBanner value={error} />
       <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={mentions.input} extra={mentions.menu(text, setText)}
         onCaret={mentions.trackCaret} onKeyDown={(event) => mentions.keyDown(event, text, setText)} onBlur={mentions.close}
@@ -546,6 +867,7 @@ function ThreadPanel({ threadId, agents, onClose }: { threadId: string; agents: 
   mentions.useCaretRestore(text);
   const { state, setState, loaded, error, setError } = useStream(`/threads/${threadId}/messages`);
   const names = useMemo(() => Object.fromEntries(agents.map((agent) => [agent.agent_id, agent.name])), [agents]);
+  const mentionNames = useMemo(() => agents.map((agent) => agent.name), [agents]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
 
   async function send() {
@@ -561,9 +883,9 @@ function ThreadPanel({ threadId, agents, onClose }: { threadId: string; agents: 
   }
 
   const author = (message: Message) => message.author_type === "user" ? "You" : names[message.author_id] ?? message.author_id;
-  const body = (message: Message) => <div className="chat-text">{message.author_type === "user" ? message.text : <Markdown text={message.text} />}</div>;
+  const body = (message: Message) => <MessageBody message={message} mentions={mentionNames} />;
   const posts: Post[] = state.items.map((message) => ({
-    id: message.message_id, author: author(message), time: message.created, body: body(message),
+    id: message.message_id, author: author(message), time: message.created, body: body(message), message, text: message.text,
   }));
 
   return <aside className="card thread-panel">
@@ -575,7 +897,7 @@ function ThreadPanel({ threadId, agents, onClose }: { threadId: string; agents: 
       <div className="chat-meta"><span className="chat-author">{author(state.parent)}</span><span className="chat-time">{clockTime(state.parent.created)}</span></div>
       {body(state.parent)}
     </div>}
-    <ChatStream posts={posts} streamRef={log} empty={loaded ? "No replies yet." : "Loading…"} />
+    <div className="chat-body"><ChatStream posts={posts} streamRef={log} empty={loaded ? "No replies yet." : "Loading…"} /></div>
     <div><ErrorBanner value={error} />
       <Composer value={text} setValue={setText} onSend={() => void send()} inputRef={mentions.input} extra={mentions.menu(text, setText)}
         onCaret={mentions.trackCaret} onKeyDown={(event) => mentions.keyDown(event, text, setText)} onBlur={mentions.close}
@@ -584,19 +906,30 @@ function ThreadPanel({ threadId, agents, onClose }: { threadId: string; agents: 
   </aside>;
 }
 
-function Chat({ manage }: { manage: (agentId: string) => void }) {
+/**
+ * @param open Where to land, for a link from elsewhere in the app — a scheduled run's
+ *   report is on its agent's stream, and the thread that resumes it hangs off that.
+ */
+function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { agentId: string; threadId?: string } }) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [target, setTarget] = useState<ChatTarget | null>(null);
-  const [thread, setThread] = useState("");
+  const [target, setTarget] = useState<ChatTarget | null>(open ? { kind: "agent", id: open.agentId } : null);
+  const [thread, setThread] = useState(open?.threadId ?? "");
   const [query, setQuery] = useState("");
+  const [activity, setActivity] = useState<ChatActivity>({ rooms: [], agents: [] });
+  const [seen, setSeen] = useState<Record<string, number>>(readSeen);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     let live = true;
-    const load = () => Promise.all([api.get<{items: Room[]}>("/rooms"), api.get<{items: Agent[]}>("/agents")])
-      .then(([roomResult, agentResult]) => {
+    const load = () => Promise.all([
+      api.get<{items: Room[]}>("/rooms"),
+      api.get<{items: Agent[]}>("/agents"),
+      // One request for the whole rail's counters, rather than one per conversation.
+      api.get<ChatActivity>("/chat/activity").catch(() => ({ rooms: [], agents: [] })),
+    ])
+      .then(([roomResult, agentResult, activityResult]) => {
         if (!live) return;
-        setRooms(roomResult.items); setAgents(agentResult.items);
+        setRooms(roomResult.items); setAgents(agentResult.items); setActivity(activityResult);
         setTarget((current) => {
           if (current) return current;
           const fallback = roomResult.items.find((item) => item.is_default) ?? roomResult.items[0];
@@ -605,10 +938,23 @@ function Chat({ manage }: { manage: (agentId: string) => void }) {
       })
       .catch((exception) => { if (live) setError(exception); });
     load();
-    // Slow poll: this only keeps the roster and its presence dots honest.
+    // Slow poll: the roster, its presence dots, and how much each conversation has moved.
     const timer = setInterval(load, 5_000);
     return () => { live = false; clearInterval(timer); };
   }, []);
+
+  // What each conversation has had said in it, and what was read.
+  const totals = useMemo(() => conversationTotals(activity), [activity]);
+  const unread = (key: string) => unreadCount(totals, seen, key);
+  const targetKey = target ? `${target.kind}:${target.id}` : "";
+  // Looking at a conversation reads it, and keeps reading it while it stays open.
+  useEffect(() => {
+    if (!targetKey || !(targetKey in totals)) return;
+    if (seen[targetKey] === totals[targetKey]) return;
+    const next = { ...readSeen(), ...seen, [targetKey]: totals[targetKey] };
+    writeSeen(next);
+    setSeen(next);
+  }, [targetKey, totals, seen]);
 
   // Opening a thread creates it if the message does not have one yet, exactly as
   // "reply in thread" does in Slack.
@@ -635,19 +981,25 @@ function Chat({ manage }: { manage: (agentId: string) => void }) {
   const activeRoom = target?.kind === "room" ? rooms.find((item) => item.room_id === target.id) ?? null : null;
   const activeAgent = target?.kind === "agent" ? agents.find((item) => item.agent_id === target.id) ?? null : null;
 
-  return <section><div className="page-head"><div><h1>Chat</h1><div className="sub">Rooms relay between agents with @all or @agent-name; an agent has its own direct messages. Any message can carry a thread, which is its own Pi session.</div></div><button onClick={() => void createRoom()}>New room</button></div><ErrorBanner value={error} />
+  return <section className="chat-page"><div className="page-head">
+      <div className="page-head-title">
+        <h1>Chat</h1>
+        <div className="sub">Chat with agents directly or collaborate in shared rooms. Each agent keeps its own conversation context, and any message can carry a thread with a session of its own.</div>
+      </div>
+      <div className="row toolbar"><button className="sm" onClick={() => void createRoom()}>+ New room</button></div>
+    </div><ErrorBanner value={error} />
     <div className={`chat-shell ${thread ? "with-thread" : ""}`}>
       <aside className="card chat-rail">
         {rooms.length + agents.length > SEARCHABLE_AT && <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" />}
-        <div className="rail-heading"><span>Rooms</span><span className="count">{shownRooms.length}</span></div>
-        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "room", id: item.room_id }); setThread(""); }}><span className="hash">#</span><span className="label">{item.name}</span></button>)}
+        <div className="rail-heading"><span>Rooms</span><button className="rail-add" onClick={() => void createRoom()} title="New room" aria-label="New room"><Icon name="plus" /></button></div>
+        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "room", id: item.room_id }); setThread(""); }}><span className="hash">#</span><span className="label">{item.name}</span><Unread count={unread(`room:${item.room_id}`)} /></button>)}
         {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}
         <div className="rail-heading"><span>Direct messages</span><span className="count">{shownAgents.length}</span></div>
-        {shownAgents.map((item) => <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "agent", id: item.agent_id }); setThread(""); }}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"} ${item.working ? "working" : ""}`} title={item.working ? `${item.name} is thinking` : undefined} /><span className="label">{item.name}</span></button>)}
+        {shownAgents.map((item) => <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => { setTarget({ kind: "agent", id: item.agent_id }); setThread(""); }}><span className={`dot ${item.online ? "ONLINE" : "OFFLINE"} ${item.working ? "working" : ""}`} title={item.working ? `${item.name} is thinking` : undefined} /><span className="label">{item.name}</span><Unread count={unread(`agent:${item.agent_id}`)} /></button>)}
         {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
       {activeRoom ? <RoomChat key={activeRoom.room_id} room={activeRoom} agents={agents} onThread={openThread} />
-        : activeAgent ? <AgentChat key={activeAgent.agent_id} agent={activeAgent} onThread={openThread} action={<button className="sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>} />
+        : activeAgent ? <AgentChat key={activeAgent.agent_id} agent={activeAgent} agents={agents} onThread={openThread} action={<button className="sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>} />
         : <div className="card chat-main"><div className="chat-blank">Pick a room or an agent on the left to start talking.</div></div>}
       {thread && <ThreadPanel key={thread} threadId={thread} agents={agents} onClose={() => setThread("")} />}
     </div>
@@ -736,8 +1088,18 @@ function AgentTransfer({ agent }: { agent: Agent }) {
 }
 
 
+/**
+ * Who can import this.
+ *
+ * `all` is the resting state and stays neutral; anything narrower is a deliberate
+ * restriction and is worth picking out of a column of otherwise identical badges.
+ */
 function VisibilityBadge({ item }: { item: Partial<Scope> }) {
-  return <span className="badge">{describeScope(item).toUpperCase()}</span>;
+  const { visibility } = scopeOf(item);
+  return <span
+    className={`badge scope-badge ${visibility}`}
+    title={visibility === "selected" ? "Only the agents chosen on this resource" : visibility === "none" ? "No agent can import this" : "Every agent in this account"}
+  >{describeScope(item)}</span>;
 }
 
 function VisibilityPicker({ agents, scope, setScope }: { agents: Agent[]; scope: Scope; setScope: (scope: Scope) => void }) {
@@ -953,7 +1315,13 @@ const TOKEN_HELP: Record<string, { href: string; steps: string }> = {
 };
 
 /** Git integration: connection settings, then export and import, each on demand. */
-function SkillRepositoryPanel({ skills, maps, articles, reload }: { skills: number; maps: number; articles: number; reload: () => void }) {
+/** `owner/repo` from a clone URL, for a control that should not print a whole URL. */
+function repositoryLabel(url: string): string {
+  const path = String(url ?? "").replace(/\.git$/, "").split("/").filter(Boolean);
+  return path.length >= 2 ? path.slice(-2).join("/") : "";
+}
+
+function SkillRepositoryPanel({ skills, maps, articles, reload, onStatus }: { skills: number; maps: number; articles: number; reload: () => void; onStatus?: (repository: SkillRepository | null) => void }) {
   const [open, setOpen] = useState(false);
   const [repository, setRepository] = useState<SkillRepository | null>(null);
   const [url, setUrl] = useState("");
@@ -974,6 +1342,8 @@ function SkillRepositoryPanel({ skills, maps, articles, reload }: { skills: numb
     try {
       const result = await api.get<SkillRepository>("/skill-repository");
       setRepository(result); setUrl(result.url); setVisibility(result.visibility || "private");
+      // The page shows when it last synced; this is the only fetch of it either way.
+      onStatus?.(result);
     } catch (exception) { setError(exception); }
   }
   useEffect(() => { void load(); }, []);
@@ -1043,8 +1413,24 @@ function SkillRepositoryPanel({ skills, maps, articles, reload }: { skills: numb
   const lastSync = (entry?: { at: number; branch: string } | null) =>
     entry ? `${formatTime(entry.at)} · ${entry.branch}` : "never";
 
+  // Three states, all of them read from what is stored: connected, a repository that
+  // cannot be reached with what it has, and nothing configured at all.
+  const attention = Boolean(repository?.url) && !connected;
+  const label = repositoryLabel(repository?.url ?? "");
+
   return <>
-    <button className="git-button" onClick={() => setOpen(true)}><GitHubMark />Git integration{connected && <span className="dot ONLINE" />}</button>
+    <button
+      className="git-button sm"
+      onClick={() => setOpen(true)}
+      title={label
+        ? `${label}${repository?.provider ? ` · ${repository.provider}` : ""}${attention ? " — a token is needed to reach it" : ""}`
+        : "Keep skills, config maps and knowledge in a Git repository"}
+    >
+      <GitHubMark />
+      {connected ? "Git connected" : attention ? "Git needs attention" : "Configure Git"}
+      {connected && <span className="dot ONLINE" />}
+      {attention && <span className="dot DRAINING" />}
+    </button>
     {open && <Modal title="Git integration" onClose={() => setOpen(false)}>
       <ErrorBanner value={error} />
       <p className="muted small">Keep this account&rsquo;s skills and config maps in a repository, so they can be reviewed and moved between deployments like code. The repository holds a <code>skills/</code>, <code>config-maps/</code> and <code>knowledge/</code> folder.</p>
@@ -1108,27 +1494,117 @@ function KnowledgeRows({ articles, parent, depth, edit, remove }: { articles: Ar
   const children = articles.filter((item) => (item.parent_id ?? null) === parent);
   return <>{children.map((item) => <Fragment key={item.knowledge_id}>
     <tr>
-      <td><span style={{ paddingLeft: `${depth * 18}px` }}><b>{item.name}</b></span>{item.description && <div className="muted small" style={{ paddingLeft: `${depth * 18}px` }}>{item.description}</div>}</td>
+      <td><ResourceName name={item.name} description={item.description} depth={depth} onOpen={() => edit(item)} /></td>
       <td>{item.tags.length ? <div className="key-pills">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div> : <span className="muted">—</span>}</td>
-      <td>{item.assets.length || <span className="muted">—</span>}</td>
+      <td className="muted">{item.assets.length || "—"}</td>
       <td><VisibilityBadge item={item} /></td>
-      <td><div className="row actions"><button className="sm" onClick={() => edit(item)}>Edit</button><button className="sm danger" onClick={() => remove(item)}>Delete</button></div></td>
+      <td className="muted nowrap" title={formatTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+      <td className="row-actions"><RowActions edit={() => edit(item)} remove={() => remove(item)} label={item.name} /></td>
     </tr>
     <KnowledgeRows articles={articles} parent={item.knowledge_id} depth={depth + 1} edit={edit} remove={remove} />
   </Fragment>)}</>;
 }
 
+/**
+ * A resource's name, which is the thing the row is scanned for.
+ *
+ * Clickable, because opening the editor is what a name is for; the description under it
+ * is only rendered when the resource actually has one.
+ */
+function ResourceName({ name, secondary, description, depth, onOpen }: {
+  name: string; secondary?: string; description?: string; depth?: number; onOpen: () => void;
+}) {
+  return <div className="resource-name" style={depth ? { paddingLeft: `${depth * 18}px` } : undefined}>
+    <button className="link name-link" onClick={onOpen} title={`Open ${name}`}>{name}</button>
+    {secondary && <div className="muted small mono">{secondary}</div>}
+    {description && <div className="muted small ellipsis-2">{description}</div>}
+  </div>;
+}
+
+/** Edit stays in reach; delete goes behind the overflow, as everywhere else. */
+function RowActions({ edit, remove, label }: { edit: () => void; remove: () => void; label: string }) {
+  return <div className="row actions">
+    <button className="sm" onClick={edit}>Edit</button>
+    <OverflowMenu label={`More actions for ${label}`}>
+      <button className="menu-item danger" onClick={remove}>Delete…</button>
+    </OverflowMenu>
+  </div>;
+}
+
+/** Rows that keep the table's shape while the first load is in flight. */
+function SkeletonRows({ columns, rows = 4 }: { columns: number; rows?: number }) {
+  return <>{Array.from({ length: rows }, (_, row) => <tr key={row} className="skeleton-row">
+    {Array.from({ length: columns }, (_, column) => <td key={column}><span className="skeleton" /></td>)}
+  </tr>)}</>;
+}
+
+/** Nothing here yet, and the one thing worth doing about it. */
+function NoResources({ title, blurb, action }: { title: string; blurb: string; action: ReactNode }) {
+  return <div className="empty-state">
+    <Icon name="stack" className="empty-icon" />
+    <b>{title}</b>
+    <span className="muted small">{blurb}</span>
+    {action}
+  </div>;
+}
+
+/** What a delete needs said about it before it happens. */
+type PendingDelete = { title: string; name: string; blurb: string; confirm: string; run: () => Promise<void> };
+
+const RESOURCE_COPY = {
+  skills: {
+    label: "Skills",
+    blurb: "Reusable instructions and workflows available to agents, as account-level SKILL.md files.",
+    create: "+ New skill",
+    emptyTitle: "No skills yet",
+    emptyBlurb: "A skill gives every agent that imports it the same reusable capability.",
+  },
+  config: {
+    label: "Config maps",
+    blurb: "Shared configuration an agent applies to its environment. Secret values are stored encrypted and never displayed again.",
+    create: "+ New config map",
+    emptyTitle: "No config maps yet",
+    emptyBlurb: "A config map shares settings and credential names across your agents.",
+  },
+  knowledge: {
+    label: "Knowledge",
+    blurb: "Reference content agents can search. An article can be filed under another, and carries its own images.",
+    create: "+ New article",
+    emptyTitle: "No knowledge yet",
+    emptyBlurb: "Write an article, or pull a branch that already has some.",
+  },
+} as const;
+
+/**
+ * The account's shareable resources: skills, config maps, and knowledge.
+ *
+ * One card per kind behind a segmented tab, because they are three lists of the same
+ * shape rather than three pages. Search and the visibility filter are client-side over
+ * what is already loaded — the lists are small enough that a round trip per keystroke
+ * would be slower than the filter, and neither touches what is stored.
+ */
 function Resources() {
   const [section, setSection] = useState<"skills" | "config" | "knowledge">("skills");
   const [skills, setSkills] = useState<AccountSkill[]>([]);
   const [maps, setMaps] = useState<ConfigMap[]>([]);
   const [articles, setArticles] = useState<Article[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [repository, setRepository] = useState<SkillRepository | null>(null);
   const [editingSkill, setEditingSkill] = useState<AccountSkillDetail | "new" | null>(null);
   const [editingMap, setEditingMap] = useState<ConfigMap | "new" | null>(null);
   const [editingArticle, setEditingArticle] = useState<Article | "new" | null>(null);
+  const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<"any" | Visibility>("any");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [pending, setPending] = useState<PendingDelete | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const search = useRef<HTMLInputElement | null>(null);
+
   async function load() {
+    setBusy(true);
     try {
       setError(null);
       const [skillResult, mapResult, knowledgeResult, agentResult] = await Promise.all([
@@ -1140,40 +1616,241 @@ function Resources() {
       setSkills(skillResult.items); setMaps(mapResult.items);
       setArticles(knowledgeResult.items); setAgents(agentResult.items);
     } catch (exception) { setError(exception); }
+    finally { setBusy(false); setLoaded(true); }
   }
   useEffect(() => { void load(); }, []);
+  // A note is an acknowledgement, not a record; it should not still be there later.
+  useEffect(() => {
+    if (!note) return;
+    const timer = setTimeout(() => setNote(""), 4_000);
+    return () => clearTimeout(timer);
+  }, [note]);
+  // "/" reaches the search box, as it does in every list this size.
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target?.isContentEditable) return;
+      event.preventDefault();
+      search.current?.focus();
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, []);
+
   async function beginEditSkill(item: AccountSkill) { try { setError(null); setEditingSkill(await api.get<AccountSkillDetail>(`/skills/${item.skill_id}`)); } catch (exception) { setError(exception); } }
   // The listing omits content and assets to stay cheap; the editor needs both.
   async function beginEditArticle(item: Article) { try { setError(null); setEditingArticle(await api.get<Article>(`/knowledge/${item.knowledge_id}`)); } catch (exception) { setError(exception); } }
-  async function removeSkill(item: AccountSkill) { if (!confirm(`Delete skill “${item.name}”? Copies already imported by agents are not removed.`)) return; try { await api.del(`/skills/${item.skill_id}`); await load(); } catch (exception) { setError(exception); } }
-  async function removeMap(item: ConfigMap) { if (!confirm(`Delete config map “${item.name}”? This cannot be undone.`)) return; try { await api.del(`/config-maps/${item.config_map_id}`); await load(); } catch (exception) { setError(exception); } }
-  async function removeArticle(item: Article) {
-    const nested = articles.some((other) => other.parent_id === item.knowledge_id);
-    if (!confirm(`Delete “${item.name}”?${nested ? " Everything filed under it goes too." : ""}`)) return;
-    try { await api.del(`/knowledge/${item.knowledge_id}`); await load(); } catch (exception) { setError(exception); }
+
+  /** Every delete goes through the same dialog; only the words differ. */
+  async function confirmDelete() {
+    if (!pending) return;
+    setRemoving(true);
+    try { await pending.run(); setPending(null); await load(); }
+    catch (exception) { setError(exception); setPending(null); }
+    finally { setRemoving(false); }
   }
-  function saved() { setEditingSkill(null); setEditingMap(null); setEditingArticle(null); void load(); }
-  if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={saved} cancel={() => setEditingSkill(null)} />;
-  if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={saved} cancel={() => setEditingMap(null)} />;
-  if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={saved} cancel={() => setEditingArticle(null)} />;
+  function removeSkill(item: AccountSkill) {
+    setPending({
+      title: "Delete skill?", name: item.name, confirm: "Delete skill",
+      blurb: "Agents may no longer be able to use it after their next sync. Copies already imported are not removed. This cannot be undone.",
+      run: async () => { await api.del(`/skills/${item.skill_id}`); setNote(`Skill “${item.name}” deleted.`); },
+    });
+  }
+  function removeMap(item: ConfigMap) {
+    setPending({
+      title: "Delete config map?", name: item.title || item.name, confirm: "Delete config map",
+      blurb: "Its values, including the encrypted ones, go with it. Agents lose it on their next sync. This cannot be undone.",
+      run: async () => { await api.del(`/config-maps/${item.config_map_id}`); setNote(`Config map “${item.name}” deleted.`); },
+    });
+  }
+  function removeArticle(item: Article) {
+    const nested = articles.filter((other) => other.parent_id === item.knowledge_id).length;
+    setPending({
+      title: "Delete knowledge article?", name: item.name, confirm: "Delete article",
+      blurb: `${nested ? `Everything filed under it goes too — ${nested} article${nested === 1 ? "" : "s"}. ` : ""}Agents lose it on their next sync. This cannot be undone.`,
+      run: async () => { await api.del(`/knowledge/${item.knowledge_id}`); setNote(`“${item.name}” deleted.`); },
+    });
+  }
+
+  function saved(what: string) { setEditingSkill(null); setEditingMap(null); setEditingArticle(null); setNote(what); void load(); }
+  if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={() => saved(editingSkill === "new" ? "Skill created." : "Skill updated.")} cancel={() => setEditingSkill(null)} />;
+  if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={() => saved(editingMap === "new" ? "Config map created." : "Config map updated.")} cancel={() => setEditingMap(null)} />;
+  if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={() => saved(editingArticle === "new" ? "Article created." : "Article updated.")} cancel={() => setEditingArticle(null)} />;
+
+  const needle = query.trim().toLowerCase();
+  const hit = (...fields: (string | undefined)[]) =>
+    !needle || fields.some((field) => (field ?? "").toLowerCase().includes(needle));
+  const inScope = (item: Partial<Scope>) => scope === "any" || scopeOf(item).visibility === scope;
+  const shownSkills = skills.filter((item) => hit(item.name) && inScope(item));
+  const shownMaps = maps.filter((item) => hit(item.name, item.title, item.description) && inScope(item));
+  const shownArticles = articles.filter((item) => hit(item.name, item.description, item.tags.join(" ")) && inScope(item));
+  // A filtered tree cannot be drawn as one — a match whose parent was filtered out has
+  // nothing to hang from — so a filter flattens the list and says so by indenting nothing.
+  const filtering = Boolean(needle) || scope !== "any";
 
   const sections = [["skills", "Skills", skills.length], ["config", "Config maps", maps.length], ["knowledge", "Knowledge", articles.length]] as const;
-  return <section><div className="page-head"><div><h1>Resources</h1><div className="sub">The skills, configuration, and knowledge an agent can import. Editing one here does not change an imported copy until that agent syncs.</div></div><div className="row"><SkillRepositoryPanel skills={skills.length} maps={maps.length} articles={articles.length} reload={load} /><button onClick={load}>Refresh</button></div></div><ErrorBanner value={error} />
-    <div className="row section-tabs">{sections.map(([key, label, count]) => <button key={key} className={`section-tab ${section === key ? "active" : ""}`} onClick={() => setSection(key)}>{label}<span className="count">{count}</span></button>)}</div>
+  const copy = RESOURCE_COPY[section];
+  const create = () => (section === "skills" ? setEditingSkill("new") : section === "config" ? setEditingMap("new") : setEditingArticle("new"));
+  const shown = section === "skills" ? shownSkills.length : section === "config" ? shownMaps.length : shownArticles.length;
+  const total = section === "skills" ? skills.length : section === "config" ? maps.length : articles.length;
+  const sync = [repository?.last_export, repository?.last_import]
+    .filter(Boolean)
+    .sort((left, right) => (right?.at ?? 0) - (left?.at ?? 0))[0];
 
-    {section === "skills" && <div className="card"><div className="section-head"><div><h2>Skills</h2><p className="muted small">Account-level <code>SKILL.md</code> files.</p></div><button className="primary sm" onClick={() => setEditingSkill("new")}>+ New skill</button></div>{skills.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Visible to</th><th>Updated</th><th /></tr></thead><tbody>{skills.map((item) => <tr key={item.skill_id}><td><b>{item.name}</b></td><td>{item.size_bytes.toLocaleString()} bytes</td><td><VisibilityBadge item={item} /></td><td>{formatTime(item.updated_at)}</td><td><div className="row actions"><button className="sm" onClick={() => void beginEditSkill(item)}>Edit</button><button className="sm danger" onClick={() => void removeSkill(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No skills yet.</b><div>Create one to share a reusable capability across your agents.</div></div>}</div>}
+  const toolbar = <div className="row resource-toolbar">
+    <label className="search-field">
+      <Icon name="search" className="search-icon" />
+      <input
+        ref={search}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Escape") setQuery(""); }}
+        placeholder={`Search ${copy.label.toLowerCase()}…`}
+        aria-label={`Search ${copy.label.toLowerCase()}`}
+      />
+      <kbd title="Press / to search">/</kbd>
+    </label>
+    <label className="filter-field">
+      <span>Visibility</span>
+      <select value={scope} onChange={(event) => setScope(event.target.value as "any" | Visibility)}>
+        <option value="any">All</option>
+        <option value="all">All agents</option>
+        <option value="selected">Selected agents</option>
+        <option value="none">No agents</option>
+      </select>
+    </label>
+    <span className="grow" />
+    {filtering && <span className="muted small nowrap">{shown} of {total}</span>}
+    {sync && <span className="muted small nowrap" title={`${formatTime(sync.at)} · ${sync.branch}`}>Last synced {formatAgo(sync.at)}</span>}
+  </div>;
 
-    {section === "config" && <div className="card"><div className="section-head"><div><h2>Config maps</h2><p className="muted small">Values an agent applies to its environment. Secret values are stored encrypted and never displayed again.</p></div><button className="primary sm" onClick={() => setEditingMap("new")}>+ New config map</button></div>{maps.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Values</th><th>Secret values</th><th>Visible to</th><th /></tr></thead><tbody>{maps.map((item) => <tr key={item.config_map_id}><td><b>{item.title || item.name}</b>{item.title !== item.name && <div className="muted small mono">{item.name}</div>}</td><td>{Object.keys(item.normal_values).length ? <div className="key-pills">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">None</span>}</td><td>{item.secret_values.length ? <div className="key-pills">{item.secret_values.map((value) => <span className={`chip ${value.configured ? "" : "muted"}`} key={value.key}>{value.configured ? "🔒 " : "○ "}{value.key}</span>)}</div> : <span className="muted">None</span>}</td><td><VisibilityBadge item={item} /></td><td><div className="row actions"><button className="sm" onClick={() => setEditingMap(item)}>Edit</button><button className="sm danger" onClick={() => void removeMap(item)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No config maps yet.</b><div>Create one to share settings and credential names across your agents.</div></div>}</div>}
+  return <section className="settings-page resources-page">
+    <div className="page-head">
+      <div className="page-head-title">
+        <h1>Resources</h1>
+        <div className="sub">
+          Manage the skills, configuration, and knowledge available to your agents. An imported
+          resource stays as it is until that agent syncs again.
+        </div>
+      </div>
+      <div className="row toolbar">
+        <SkillRepositoryPanel skills={skills.length} maps={maps.length} articles={articles.length} reload={load} onStatus={setRepository} />
+        <button className="sm" onClick={load} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>
+      </div>
+    </div>
 
-    {section === "knowledge" && <div className="card"><div className="section-head"><div><h2>Knowledge</h2><p className="muted small">Markdown articles an agent can search. An article can be filed under another, and carries its own images.</p></div><button className="primary sm" onClick={() => setEditingArticle("new")}>+ New article</button></div>{articles.length ? <div className="table-wrap"><table><thead><tr><th>Article</th><th>Tags</th><th>Images</th><th>Visible to</th><th /></tr></thead><tbody><KnowledgeRows articles={articles} parent={null} depth={0} edit={(item) => void beginEditArticle(item)} remove={(item) => void removeArticle(item)} /></tbody></table></div> : <div className="empty"><b>No knowledge yet.</b><div>Write an article, or pull a branch that already has some.</div></div>}</div>}
+    {Boolean(error) && <div className="banner error spread">
+      <span>Unable to load resources. {error instanceof globalThis.Error ? error.message : ""}</span>
+      <button className="sm" onClick={load} disabled={busy}>Retry</button>
+    </div>}
+    {note && <div className="banner ok spread"><span>{note}</span><button className="sm link" onClick={() => setNote("")}>Dismiss</button></div>}
+
+    <div className="row section-tabs" role="tablist">
+      {sections.map(([key, label, count]) => <button
+        key={key}
+        role="tab"
+        aria-selected={section === key}
+        className={`section-tab ${section === key ? "active" : ""}`}
+        onClick={() => { setSection(key); setQuery(""); }}
+      >{label}<span className="count">{count}</span></button>)}
+    </div>
+
+    <div className="card resource-card">
+      <div className="section-head">
+        <div><h2>{copy.label}</h2><p className="muted small">{copy.blurb}</p></div>
+        <button className="accent sm" onClick={create}>{copy.create}</button>
+      </div>
+      {(total > 0 || filtering) && toolbar}
+
+      {section === "skills" && (skills.length || !loaded
+        ? <div className="table-wrap"><table className="resource-table">
+          <thead><tr><th>Name</th><th>Visibility</th><th className="size-column">Size</th><th>Updated</th><th /></tr></thead>
+          <tbody>
+            {!loaded ? <SkeletonRows columns={5} /> : shownSkills.map((item) => <tr key={item.skill_id}>
+              <td><ResourceName name={item.name} onOpen={() => void beginEditSkill(item)} /></td>
+              <td><VisibilityBadge item={item} /></td>
+              <td className="muted nowrap size-column" title={`${item.size_bytes.toLocaleString()} bytes`}>{formatBytes(item.size_bytes)}</td>
+              <td className="muted nowrap" title={formatTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+              <td className="row-actions"><RowActions edit={() => void beginEditSkill(item)} remove={() => removeSkill(item)} label={item.name} /></td>
+            </tr>)}
+            {loaded && !shownSkills.length && <tr><td colSpan={5}><div className="empty compact">Nothing matches this search.</div></td></tr>}
+          </tbody>
+        </table></div>
+        : <NoResources title={copy.emptyTitle} blurb={copy.emptyBlurb} action={<button className="accent sm" onClick={create}>{copy.create}</button>} />)}
+
+      {section === "config" && (maps.length || !loaded
+        ? <div className="table-wrap"><table className="resource-table">
+          <thead><tr><th>Name</th><th>Values</th><th>Secret values</th><th>Visibility</th><th>Updated</th><th /></tr></thead>
+          <tbody>
+            {!loaded ? <SkeletonRows columns={6} /> : shownMaps.map((item) => <tr key={item.config_map_id}>
+              <td><ResourceName name={item.title || item.name} secondary={item.title !== item.name ? item.name : undefined} onOpen={() => setEditingMap(item)} /></td>
+              <td>{Object.keys(item.normal_values).length ? <div className="key-pills">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">None</span>}</td>
+              <td>{item.secret_values.length ? <div className="key-pills">{item.secret_values.map((value) => <span className={`chip ${value.configured ? "" : "muted"}`} key={value.key} title={value.configured ? "A value is stored" : "Declared, no value set"}>{value.configured ? "🔒 " : "○ "}{value.key}</span>)}</div> : <span className="muted">None</span>}</td>
+              <td><VisibilityBadge item={item} /></td>
+              <td className="muted nowrap" title={formatTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+              <td className="row-actions"><RowActions edit={() => setEditingMap(item)} remove={() => removeMap(item)} label={item.name} /></td>
+            </tr>)}
+            {loaded && !shownMaps.length && <tr><td colSpan={6}><div className="empty compact">Nothing matches this search.</div></td></tr>}
+          </tbody>
+        </table></div>
+        : <NoResources title={copy.emptyTitle} blurb={copy.emptyBlurb} action={<button className="accent sm" onClick={create}>{copy.create}</button>} />)}
+
+      {section === "knowledge" && (articles.length || !loaded
+        ? <div className="table-wrap"><table className="resource-table">
+          <thead><tr><th>Article</th><th>Tags</th><th>Images</th><th>Visibility</th><th>Updated</th><th /></tr></thead>
+          <tbody>
+            {!loaded ? <SkeletonRows columns={6} /> : filtering
+              ? shownArticles.map((item) => <tr key={item.knowledge_id}>
+                <td><ResourceName name={item.name} description={item.description} onOpen={() => void beginEditArticle(item)} /></td>
+                <td>{item.tags.length ? <div className="key-pills">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div> : <span className="muted">—</span>}</td>
+                <td className="muted">{item.assets.length || "—"}</td>
+                <td><VisibilityBadge item={item} /></td>
+                <td className="muted nowrap" title={formatTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+                <td className="row-actions"><RowActions edit={() => void beginEditArticle(item)} remove={() => removeArticle(item)} label={item.name} /></td>
+              </tr>)
+              : <KnowledgeRows articles={articles} parent={null} depth={0} edit={(item) => void beginEditArticle(item)} remove={removeArticle} />}
+            {loaded && filtering && !shownArticles.length && <tr><td colSpan={6}><div className="empty compact">Nothing matches this search.</div></td></tr>}
+          </tbody>
+        </table></div>
+        : <NoResources title={copy.emptyTitle} blurb={copy.emptyBlurb} action={<button className="accent sm" onClick={create}>{copy.create}</button>} />)}
+    </div>
+
+    {pending && <Modal title={pending.title} onClose={() => setPending(null)}>
+      <p><b>{pending.name}</b></p>
+      <p className="muted small">{pending.blurb}</p>
+      <div className="modal-foot">
+        <button className="sm" onClick={() => setPending(null)}>Cancel</button>
+        <button className="sm danger strong" onClick={() => void confirmDelete()} disabled={removing}>{removing ? "Deleting…" : pending.confirm}</button>
+      </div>
+    </Modal>}
   </section>;
 }
 
+/** A labelled value in the details card, with a copy control when it is an identifier. */
+function Detail({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="detail-field">
+    <small>{label}</small>
+    <div className="detail-value">{children}</div>
+  </div>;
+}
+
+/**
+ * The account: who you are, and the keys an agent registers with.
+ *
+ * A registration key's secret exists for exactly one response — the create call — so it
+ * is shown in a dialog that says as much and is gone once dismissed. Everything after
+ * that is a prefix, which is enough to tell two keys apart and no use to anyone else.
+ */
 function Account() {
   const [me, setMe] = useState<any>(null);
   const [keys, setKeys] = useState<AgentKey[]>([]);
   const [keyName, setKeyName] = useState("agent-registration");
   const [rawKey, setRawKey] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [revoking, setRevoking] = useState<AgentKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   async function load() {
     try {
@@ -1186,16 +1863,115 @@ function Account() {
     } catch (exception) { setError(exception); }
   }
   async function createKey() {
+    setBusy(true);
     try {
       const result = await api.post<{api_key: string}>("/agent-keys", { name: keyName });
-      setRawKey(result.api_key); await load();
+      setCreating(false);
+      setRawKey(result.api_key);
+      await load();
     } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
+  async function revoke(item: AgentKey) {
+    setBusy(true);
+    try { await api.del(`/agent-keys/${item.key_id}`); setRevoking(null); await load(); }
+    catch (exception) { setError(exception); }
+    finally { setBusy(false); }
   }
   useEffect(() => { void load(); }, []);
-  return <section><div className="page-head"><div><h1>Account</h1><div className="sub">Manage your email identity and agent registration credentials.</div></div><button onClick={load}>Refresh</button></div><ErrorBanner value={error} />
-    {me && <div className="stat-grid"><div className="stat"><small>Email</small><b>{me.email}</b></div><div className="stat"><small>User ID</small><b className="mono">{me.user_id}</b></div><div className="stat"><small>Created</small><b>{formatTime(me.created)}</b></div><div className="stat"><small>Active registration keys</small><b>{keys.filter((item) => !item.revoked).length}</b></div></div>}
-    {rawKey && <div className="banner warn"><b>Copy this key now. It will not be shown again:</b> <code>{rawKey}</code><div className="small">Set it as ZIDANE_AGENT_API_KEY when starting the agent.</div></div>}
-    <div className="card"><div className="spread"><div><h2>Agent registration keys</h2><p className="muted small">Agents exchange these account keys for short-lived session credentials when registering.</p></div><div className="row"><input value={keyName} onChange={(event) => setKeyName(event.target.value)} placeholder="Key name" /><button className="primary" onClick={createKey} disabled={!keyName.trim()}>Generate API key</button></div></div><div className="table-wrap"><table><thead><tr><th>Name</th><th>Prefix</th><th>Created</th><th>Status</th><th /></tr></thead><tbody>{keys.map((item) => <tr key={item.key_id}><td>{item.name}</td><td className="mono">{item.prefix}…</td><td>{formatTime(item.created_at)}</td><td><span className={`badge ${item.revoked ? "OFFLINE" : "ONLINE"}`}>{item.revoked ? "REVOKED" : "ACTIVE"}</span></td><td>{!item.revoked && <button className="sm danger" onClick={() => api.del(`/agent-keys/${item.key_id}`).then(load).catch(setError)}>Revoke</button>}</td></tr>)}</tbody></table></div>{!keys.length && <div className="empty">No registration keys yet.</div>}</div>
+
+  const active = keys.filter((item) => !item.revoked).length;
+  return <section className="settings-page">
+    <div className="page-head">
+      <div className="page-head-title">
+        <h1>Account</h1>
+        <div className="sub">Manage your email identity and agent registration credentials.</div>
+      </div>
+      <div className="row toolbar"><button className="sm" onClick={load}>Refresh</button></div>
+    </div>
+    <ErrorBanner value={error} />
+
+    {me && <div className="card">
+      <h2>Account details</h2>
+      <div className="detail-grid">
+        <Detail label="Email"><span className="detail-text">{me.email}</span></Detail>
+        <Detail label="User ID">
+          <code className="mono ellipsis" title={me.user_id}>{me.user_id}</code>
+          <CopyButton value={me.user_id} label="user ID" />
+        </Detail>
+        <Detail label="Member since">{formatDay(me.created)}</Detail>
+        <Detail label="Active keys">{active}</Detail>
+      </div>
+    </div>}
+
+    <div className="card">
+      <div className="spread section-head">
+        <div>
+          <h2>Agent registration keys</h2>
+          <p className="muted small">Registration keys let an agent register with this account and exchange the key for short-lived session credentials. Revoking one invalidates every session derived from it.</p>
+        </div>
+        <button className="accent sm" onClick={() => setCreating(true)}><Icon name="plus" /> Generate key</button>
+      </div>
+
+      {keys.length > 0
+        ? <div className="table-wrap"><table className="key-table">
+          <thead><tr><th>Name</th><th>Key prefix</th><th>Created</th><th>Status</th><th /></tr></thead>
+          <tbody>{keys.map((item) => <tr key={item.key_id}>
+            <td>{item.name}</td>
+            <td><code className="mono">{item.prefix}…</code></td>
+            <td className="muted">{formatStamp(item.created_at)}</td>
+            <td><span className={`badge state-pill ${item.revoked ? "OFFLINE" : "ONLINE"}`}>
+              <span className={`dot ${item.revoked ? "OFFLINE" : "ONLINE"}`} aria-hidden="true" />
+              {item.revoked ? "Revoked" : "Active"}
+            </span></td>
+            <td className="row-actions"><OverflowMenu label={`Actions for ${item.name}`}>
+              <button className="menu-item" onClick={() => void navigator.clipboard?.writeText(item.prefix)}>Copy prefix</button>
+              {!item.revoked && <button className="menu-item danger" onClick={() => setRevoking(item)}>Revoke key…</button>}
+            </OverflowMenu></td>
+          </tr>)}</tbody>
+        </table></div>
+        : <div className="empty-state">
+          <Icon name="key" className="empty-icon" />
+          <b>No registration keys</b>
+          <span className="muted small">Create a registration key to connect your first agent.</span>
+          <button className="accent sm" onClick={() => setCreating(true)}><Icon name="plus" /> Generate key</button>
+        </div>}
+    </div>
+
+    {creating && <Modal title="Create registration key" onClose={() => setCreating(false)}>
+      <label className="field"><span>Name</span>
+        <input
+          value={keyName}
+          onChange={(event) => setKeyName(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter" && keyName.trim()) void createKey(); }}
+          placeholder="agent-registration"
+          autoFocus
+        />
+        <small className="muted">A label for you — it is not part of the credential.</small>
+      </label>
+      <div className="modal-foot">
+        <button className="sm" onClick={() => setCreating(false)}>Cancel</button>
+        <button className="accent sm" onClick={createKey} disabled={busy || !keyName.trim()}>{busy ? "Generating…" : "Generate key"}</button>
+      </div>
+    </Modal>}
+
+    {rawKey && <Modal title="Registration key created" onClose={() => setRawKey("")}>
+      <p className="muted small">Set it as <code className="mono">ZIDANE_AGENT_API_KEY</code> when starting the agent.</p>
+      <div className="secret-row">
+        <code className="mono secret">{rawKey}</code>
+        <CopyButton value={rawKey} label="registration key" text="Copy key" />
+      </div>
+      <div className="banner warn">This key is shown once. Store it somewhere secure — closing this dialog is the last you will see of it.</div>
+      <div className="modal-foot"><button className="accent sm" onClick={() => setRawKey("")}>Done</button></div>
+    </Modal>}
+
+    {revoking && <Modal title="Revoke registration key?" onClose={() => setRevoking(null)}>
+      <p>Agents using <b>{revoking.name}</b> (<code className="mono">{revoking.prefix}…</code>) will no longer be able to register, and every session already derived from it stops working. This cannot be undone.</p>
+      <div className="modal-foot">
+        <button className="sm" onClick={() => setRevoking(null)}>Cancel</button>
+        <button className="sm danger strong" onClick={() => revoke(revoking)} disabled={busy}>{busy ? "Revoking…" : "Revoke key"}</button>
+      </div>
+    </Modal>}
   </section>;
 }
 
@@ -1206,9 +1982,15 @@ function App() {
   function navigate(route: string) { setPage(route); location.hash = route; }
   if (!authenticated) return <Login ready={() => setAuthenticated(true)} />;
   const agentRoute = /^agents\/([^/]+)\/([^/]+)$/.exec(page);
-  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, state: <Resources />, schedule: <AccountSchedule manage={(agentId) => navigate(`agents/${agentId}/schedule`)} />, account: <Account /> };
-  const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} /> : pages[page] ?? pages.fleet;
-  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["state", "Resources"], ["schedule", "Schedule"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
+  // A deep link into one conversation, and optionally one thread inside it.
+  const chatRoute = /^chat\/([^/]+)(?:\/([^/]+))?$/.exec(page);
+  const pages: Record<string, JSX.Element> = { fleet: <Fleet manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, chat: <Chat manage={(agentId) => navigate(`agents/${agentId}/overview`)} />, state: <Resources />, schedule: <AccountSchedule manage={(agentId) => navigate(`agents/${agentId}/schedule`)} resume={(agentId, threadId) => navigate(`chat/${agentId}/${threadId}`)} />, account: <Account /> };
+  const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} />
+    // Keyed by the route so following a second link re-opens the panel rather than
+    // leaving the first thread on screen.
+    : chatRoute ? <Chat key={page} manage={(agentId) => navigate(`agents/${agentId}/overview`)} open={{ agentId: chatRoute[1], threadId: chatRoute[2] }} />
+    : pages[page] ?? pages.fleet;
+  return <div className="app"><nav className="sidebar"><div className="brand">zi<span>dane</span></div>{[["fleet", "Agent"], ["chat", "Chat"], ["state", "Resources"], ["schedule", "Schedule"], ["account", "Account"]].map(([key, label]) => <button key={key} className={`nav-link ${(page === key || (key === "fleet" && Boolean(agentRoute)) || (key === "chat" && Boolean(chatRoute))) ? "active" : ""}`} onClick={() => navigate(key)}>{label}</button>)}<div className="sidebar-footer"><button onClick={() => logout().then(() => setAuthenticated(false))}>Sign out</button></div></nav><main className="main">{content}</main></div>;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

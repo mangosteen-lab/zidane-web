@@ -38,3 +38,41 @@ export function applyMention(
     caret: token.start + name.length + 1 + spacer.length,
   };
 }
+
+/** One run of message text, marked when it is a mention that would actually dispatch. */
+export type Run = { text: string; mention: string | null };
+
+/**
+ * Split message text into runs, marking the `@name` mentions that name a real agent.
+ *
+ * Matched the way `mentioned_agents` matches on the backend — case-insensitive, and
+ * bounded by a non-word, non-hyphen character on both sides — so a mention highlighted
+ * in a room is one the dispatcher will act on. An agent name can contain spaces, which is why this
+ * needs the roster rather than a `@\w+` pattern, and why the longest name wins: with
+ * "Cem" and "Cem Kaner" both registered, `@Cem Kaner` is the one that was meant.
+ */
+export function splitMentions(text: string, names: string[]): Run[] {
+  const source = String(text ?? "");
+  const candidates = [...new Set(["all", ...names])]
+    .filter(Boolean)
+    .sort((left, right) => right.length - left.length);
+  if (!candidates.length) return [{ text: source, mention: null }];
+  const pattern = new RegExp(
+    `(?<![\\w-])@(${candidates.map(escapeForRegExp).join("|")})(?![\\w-])`,
+    "gi",
+  );
+  const runs: Run[] = [];
+  let cursor = 0;
+  for (const match of source.matchAll(pattern)) {
+    if (match.index > cursor) runs.push({ text: source.slice(cursor, match.index), mention: null });
+    // The roster's spelling, not the writer's: `@cem kaner` highlights as the agent.
+    runs.push({ text: match[0], mention: candidates.find((name) => name.toLowerCase() === match[1].toLowerCase()) ?? match[1] });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < source.length) runs.push({ text: source.slice(cursor), mention: null });
+  return runs.length ? runs : [{ text: source, mention: null }];
+}
+
+function escapeForRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

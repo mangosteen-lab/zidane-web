@@ -43,7 +43,7 @@ describe("AccountSchedule", () => {
   beforeEach(() => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/agents") return { items: [agent("beta", true, 4), agent("alpha", true, 4), agent("gone", false, 4)] };
-      if (path === "/agents/alpha/crontab") return { items: [task("1", "Nightly sweep"), task("2", "Paused one", { enabled: false })] };
+      if (path === "/agents/alpha/crontab") return { items: [task("1", "Nightly sweep", { last_session_id: "cron-1-abcd1234" }), task("2", "Paused one", { enabled: false })] };
       if (path === "/agents/beta/crontab") return { items: [task("3", "Beta digest", { running: true })] };
       if (path.endsWith("/skills")) return { items: [] };
       throw new Error(`unexpected ${path}`);
@@ -59,8 +59,8 @@ describe("AccountSchedule", () => {
   });
 
   /** Flush the load promises the mount kicks off. */
-  async function mount() {
-    await act(async () => { root.render(<AccountSchedule manage={() => undefined} />); });
+  async function mount(props: Partial<Parameters<typeof AccountSchedule>[0]> = {}) {
+    await act(async () => { root.render(<AccountSchedule manage={() => undefined} {...props} />); });
     await act(async () => { await Promise.resolve(); });
   }
 
@@ -84,8 +84,8 @@ describe("AccountSchedule", () => {
     expect(cards[1].textContent).toContain("1 running");
     // Three scheduled tasks across the two readable agents, one of them running now.
     const stats = [...host.querySelectorAll(".stat")].map((node) => node.textContent);
-    expect(stats).toContain("Scheduled tasks3");
-    expect(stats).toContain("Running now1");
+    expect(stats).toContain("Scheduled3");
+    expect(stats).toContain("Running1");
   });
 
   it("keeps an action on the agent whose card it was pressed on", async () => {
@@ -95,6 +95,17 @@ describe("AccountSchedule", () => {
     const run = [...alpha.querySelectorAll("button")].find((node) => node.textContent?.includes("Run now"));
     await act(async () => { run?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(api.post).toHaveBeenCalledWith("/agents/alpha/crontab/1/run");
+  });
+
+  it("offers the run its session outlived, on the agent whose card it belongs to", async () => {
+    const resumed: [string, string][] = [];
+    await mount({ resume: (agentId, conversationId) => { resumed.push([agentId, conversationId]); } });
+    const alpha = host.querySelectorAll(".fleet-schedule-card")[0];
+    const links = [...alpha.querySelectorAll("button")].filter((node) => node.textContent?.startsWith("Resume last run"));
+    // Only the task whose newest run left a session behind offers one.
+    expect(links).toHaveLength(1);
+    await act(async () => { links[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(resumed).toEqual([["alpha", "cron-1-abcd1234"]]);
   });
 
   it("says why an offline agent's schedule cannot be read instead of showing it empty", async () => {

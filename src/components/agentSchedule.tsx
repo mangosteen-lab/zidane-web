@@ -1,5 +1,7 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { Icon } from "./icons";
+import { OverflowMenu } from "./controls";
 import { describeCron, filterSkills, fromLocalInput, relativeTime, toLocalInput } from "../lib/cron";
 
 export type AgentTarget = { agent_id: string; name: string; online: boolean; capabilities?: Record<string, unknown> };
@@ -10,6 +12,9 @@ type CronTask = {
   id: string; name: string; description: string; schedule: string; skills: string[];
   starts_at: number | null; ends_at: number | null; enabled: boolean;
   next_run_at: number | null; last_success: Run | null; last_failure: Run | null;
+  // The conversation the newest run left on disk, which is also the id of the thread
+  // that resumes it. Absent on an agent too old to keep one.
+  last_session_id?: string | null;
   // What the agent's cron lane is doing with this task at the moment it answered.
   running?: boolean; waiting?: boolean;
 };
@@ -50,8 +55,19 @@ function ErrorBanner({ value }: { value: unknown }) {
   return value ? <div className="banner error">{message}</div> : null;
 }
 
+function toDate(value: number) {
+  // History timestamps arrive in seconds, task windows in milliseconds.
+  return new Date(value * (value < 10_000_000_000 ? 1000 : 1));
+}
+
 function formatTime(value?: number | null) {
-  return value ? new Date(value * (value < 10_000_000_000 ? 1000 : 1)).toLocaleString() : "—";
+  return value ? toDate(value).toLocaleString() : "—";
+}
+
+/** The same instant, short enough to sit inline: `Aug 27, 6:33 PM`. */
+function shortTime(value?: number | null) {
+  if (!value) return "—";
+  return toDate(value).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 function formatElapsed(ms: number) {
@@ -96,17 +112,51 @@ function LiveOutput({ agentId, task }: { agentId: string; task: CronTask }) {
   </div>;
 }
 
-/** One recorded run. Only the newest success and the newest failure are ever kept. */
-function RunCard({ label, run }: { label: string; run: Run | null }) {
-  const [open, setOpen] = useState(false);
-  if (!run) return <div className="run-card empty-run"><b>{label}</b><span className="muted small">Never</span></div>;
+/**
+ * The two recorded runs, on one line each.
+ *
+ * Only the newest success and the newest failure are ever kept, so this is the whole
+ * history: an icon carrying the outcome, when it happened, and how long it took. The
+ * output is a page of machine text and stays folded until it is asked for.
+ */
+function RunStrip({ task, trailing }: { task: CronTask; trailing?: ReactNode }) {
+  const [open, setOpen] = useState<"success" | "failure" | null>(null);
+  const shown = open === "success" ? task.last_success : open === "failure" ? task.last_failure : null;
+  const detail = shown ? shown.error || shown.output || "" : "";
+  const toggle = (which: "success" | "failure") => setOpen(open === which ? null : which);
+  // Opened output claims the whole row; the actions wrap under it rather than being
+  // squeezed beside a page of machine text.
+  return <div className={`run-strip${detail ? " open" : ""}`}>
+    <div className="run-lines">
+      <RunLine kind="success" run={task.last_success} open={open === "success"} onToggle={() => toggle("success")} />
+      <RunLine kind="failure" run={task.last_failure} open={open === "failure"} onToggle={() => toggle("failure")} />
+      {trailing}
+    </div>
+    {detail && <pre className="run-output">{detail}</pre>}
+  </div>;
+}
+
+function RunLine({ kind, run, open, onToggle }: {
+  kind: "success" | "failure"; run: Run | null; open: boolean; onToggle: () => void;
+}) {
+  const success = kind === "success";
+  if (!run) {
+    // A task that has never failed is the good case; it should not read like missing data.
+    return <div className="run-line none">
+      <Icon name="minus" className="run-icon" />
+      <span className="muted small">{success ? "No successful run yet" : "No failures"}</span>
+    </div>;
+  }
   const detail = run.error || run.output || "";
-  return <div className={`run-card ${run.status === "success" ? "ok" : "bad"}`}>
-    <div className="spread"><b>{label}</b><span className="muted small">{formatTime(run.finished_at)} · {formatElapsed(run.duration_ms)}</span></div>
-    {detail && <>
-      <button className="sm link" onClick={() => setOpen(!open)}>{open ? "Hide output" : "Show output"}</button>
-      {open && <pre className="run-output">{detail}</pre>}
-    </>}
+  return <div className={`run-line ${success ? "ok" : "bad"}`}>
+    <Icon name={success ? "check" : "cross"} className="run-icon" />
+    <span className="run-label">{success ? "Last success" : "Last failure"}</span>
+    <span className="muted small" title={formatTime(run.finished_at)}>
+      {shortTime(run.finished_at)} · {formatElapsed(run.duration_ms)}
+    </span>
+    {detail && <button className="sm link run-peek" onClick={onToggle}>
+      {open ? "Hide" : success ? "View output" : "View error"}
+    </button>}
   </div>;
 }
 
@@ -234,11 +284,16 @@ function TaskForm({ draft, setDraft, skills, onSave, onCancel, saving, editing }
  * Everything here is a relay to the agent: the control plane has no scheduler, so an
  * offline agent means an unreadable list rather than a stale one served from the server.
  */
-export function AgentSchedule({ agent, heading, onSummary }: {
+export function AgentSchedule({ agent, heading, onSummary, resume }: {
   agent: AgentTarget;
   /** Undefined keeps the panel's own title; null drops it, for a caller that titles the card itself. */
   heading?: ReactNode;
   onSummary?: (summary: ScheduleSummary) => void;
+  /**
+   * Open the thread a finished run left behind. The run's session is kept, and that
+   * thread is bound to it, so a reply there continues the work the schedule started.
+   */
+  resume?: (conversationId: string) => void;
 }) {
   const [tasks, setTasks] = useState<CronTask[]>([]);
   const [skills, setSkills] = useState<string[]>([]);
@@ -336,28 +391,55 @@ export function AgentSchedule({ agent, heading, onSummary }: {
       {heading === undefined
         ? <div><h3>Scheduled tasks</h3><div className="muted small">Runs silently in a session of its own, outside the agent's chat capacity. Nothing it produces reaches a conversation.</div></div>
         : heading}
-      <button onClick={() => { setEditing("new"); setDraft(BLANK); }} disabled={editing === "new"}>New task</button>
+      <button className="sm new-task" onClick={() => { setEditing("new"); setDraft(BLANK); }} disabled={editing === "new"}>New task</button>
     </div>
     <ErrorBanner value={error} />
     {note && <div className="banner ok spread"><span>{note}</span><button className="sm link" onClick={() => setNote("")}>Dismiss</button></div>}
     {editing === "new" && <TaskForm draft={draft} setDraft={setDraft} skills={skills} saving={busy} editing={false} onSave={save} onCancel={() => setEditing(null)} />}
     <div className="cron-list">{tasks.map((task) => editing === task.id
       ? <TaskForm key={task.id} draft={draft} setDraft={setDraft} skills={skills} saving={busy} editing onSave={save} onCancel={() => setEditing(null)} />
-      : <div className={`cron-task ${task.enabled ? "" : "paused"}`} key={task.id}>
+      : <div className={`cron-task${task.running || task.waiting ? " live" : ""}${task.enabled ? "" : " paused"}`} key={task.id}>
         <div className="cron-task-head">
           <div className="cron-title">
-            <b>{task.name}</b>
-            {task.running && <span className="badge RUNNING">RUNNING</span>}
-            {task.waiting && <span className="badge QUEUED">QUEUED</span>}
-            {!task.enabled && !task.running && !task.waiting && <span className="badge OFFLINE">PAUSED</span>}
-            {task.last_failure && !task.last_success && <span className="badge FAILED">FAILING</span>}
-            <div className="muted small">{task.description || "No instructions"}</div>
+            <div className="cron-name">
+              <b>{task.name}</b>
+              {task.running && <span className="badge RUNNING">Running</span>}
+              {task.waiting && <span className="badge QUEUED">Queued</span>}
+              {!task.enabled && !task.running && !task.waiting && <span className="badge PAUSED">Paused</span>}
+              {task.last_failure && !task.last_success && <span className="badge FAILED">Failing</span>}
+            </div>
+            <div className="muted small cron-desc">{task.description || "No instructions"}</div>
           </div>
-          <div className="cron-next">
-            <span className="muted small">{task.enabled ? "Next run" : "Schedule paused"}</span>
-            <b>{task.enabled ? relativeTime(task.next_run_at) : "—"}</b>
-            {task.enabled && task.next_run_at && <span className="muted small">{formatTime(task.next_run_at)}</span>}
+          <div className="cron-next" title={task.enabled ? formatTime(task.next_run_at) : "Paused — the schedule is not evaluated"}>
+            <span className="cron-next-label">Next run</span>
+            <b className={task.enabled ? "" : "muted"}>{task.enabled ? relativeTime(task.next_run_at) : "—"}</b>
+            {task.enabled && task.next_run_at && <span className="muted small">{shortTime(task.next_run_at)}</span>}
           </div>
+        </div>
+
+        <div className="cron-meta">
+          {/* The reading leads; the expression that produced it is the footnote. */}
+          <span className="cron-when" title={`Cron ${task.schedule} — ${readSchedule(task.schedule)}`}>
+            <Icon name="clock" className="meta-icon" />
+            <span>{readSchedule(task.schedule)}</span>
+            <code className="mono">{task.schedule}</code>
+          </span>
+          {(task.starts_at || task.ends_at) && <span className="muted" title="Outside this window the schedule is ignored">Window {formatTime(task.starts_at)} → {formatTime(task.ends_at)}</span>}
+          {task.skills.length > 0 && <span className="skill-tags" title="Skills this run is given">{task.skills.map((skill) => <span className="chip" key={skill}>{skill}</span>)}</span>}
+        </div>
+
+        {(task.running || task.waiting) && watching === task.id && <LiveOutput agentId={agent.agent_id} task={task} />}
+
+        <div className="cron-foot">
+          {(task.running || task.waiting) && watching === task.id
+            ? <div className="grow" />
+            : <RunStrip task={task} trailing={resume && task.last_session_id
+                ? <button
+                    className="sm link run-peek"
+                    onClick={() => resume(task.last_session_id!)}
+                    title="Open the last run in chat. Its session is still there — a reply carries on from where it finished."
+                  >Resume last run →</button>
+                : null} />}
           <div className="row cron-actions">
             {task.running || task.waiting
               ? <button
@@ -370,20 +452,19 @@ export function AgentSchedule({ agent, heading, onSummary }: {
                   onClick={() => runNow(task)}
                   disabled={busy}
                   title="Run this task immediately, whatever its schedule says"
-                >▶ Run now</button>}
+                ><Icon name="play" /> Run now</button>}
             <button className="sm" onClick={() => edit(task)}>Edit</button>
-            <button className="sm" onClick={() => act(api.put(`/agents/${agent.agent_id}/crontab/${task.id}`, { ...taskBody(task), enabled: !task.enabled }))} disabled={busy}>{task.enabled ? "Pause" : "Resume"}</button>
-            <button className="sm danger" onClick={() => act(api.del(`/agents/${agent.agent_id}/crontab/${task.id}`))} disabled={busy}>Delete</button>
+            <button
+              className="sm"
+              onClick={() => act(api.put(`/agents/${agent.agent_id}/crontab/${task.id}`, { ...taskBody(task), enabled: !task.enabled }))}
+              disabled={busy}
+              title={task.enabled ? "Stop the schedule without deleting the task" : "Put the task back on its schedule"}
+            >{task.enabled ? "Pause" : "Resume"}</button>
+            <OverflowMenu label="More actions for this task">
+              <button className="menu-item danger" onClick={() => act(api.del(`/agents/${agent.agent_id}/crontab/${task.id}`))} disabled={busy}>Delete task</button>
+            </OverflowMenu>
           </div>
         </div>
-        <div className="cron-meta">
-          <span><code className="mono">{task.schedule}</code> <span className="muted">{readSchedule(task.schedule)}</span></span>
-          {(task.starts_at || task.ends_at) && <span className="muted">Window {formatTime(task.starts_at)} → {formatTime(task.ends_at)}</span>}
-          {task.skills.length > 0 && <span className="skill-tags">{task.skills.map((skill) => <span className="chip" key={skill}>{skill}</span>)}</span>}
-        </div>
-        {(task.running || task.waiting) && watching === task.id
-          ? <LiveOutput agentId={agent.agent_id} task={task} />
-          : <div className="run-cards"><RunCard label="Last success" run={task.last_success} /><RunCard label="Last failure" run={task.last_failure} /></div>}
       </div>)}
       {!tasks.length && editing !== "new" && <div className="empty">No scheduled tasks yet.</div>}
     </div>

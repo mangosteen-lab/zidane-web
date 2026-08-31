@@ -8,6 +8,8 @@
  */
 
 import { JSX } from "react";
+import { splitMentions } from "./mentions";
+import { useCopy } from "../components/controls";
 
 export type Block =
   | { kind: "heading"; level: number; text: string }
@@ -15,6 +17,7 @@ export type Block =
   | { kind: "code"; language: string; content: string }
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "quote"; text: string }
+  | { kind: "table"; header: string[]; align: ("left" | "right" | "center")[]; rows: string[][] }
   | { kind: "rule" };
 
 export type Span =
@@ -30,6 +33,15 @@ const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const QUOTE = /^\s*>\s?(.*)$/;
 const RULE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
+// A table is a header row, a delimiter row of dashes and colons, then its body. Agent
+// output is full of them — a result matrix is the natural shape for a test report — and
+// rendered as a paragraph they are unreadable.
+const TABLE_ROW = /^\s*\|(.+)\|\s*$/;
+const TABLE_RULE = /^\s*\|(\s*:?-{2,}:?\s*\|)+\s*$/;
+
+function tableCells(line: string): string[] {
+  return TABLE_ROW.exec(line)![1].split("|").map((cell) => cell.trim());
+}
 
 export function parseMarkdown(source: string): Block[] {
   const lines = String(source ?? "").split("\n");
@@ -48,6 +60,20 @@ export function parseMarkdown(source: string): Block[] {
       continue;
     }
     if (!line.trim()) { index += 1; continue; }
+    if (TABLE_ROW.test(line) && index + 1 < lines.length && TABLE_RULE.test(lines[index + 1])) {
+      const header = tableCells(line);
+      const align = tableCells(lines[index + 1]).map((cell) =>
+        cell.endsWith(":") ? (cell.startsWith(":") ? "center" : "right") : "left");
+      index += 2;
+      const rows: string[][] = [];
+      while (index < lines.length && TABLE_ROW.test(lines[index]) && !TABLE_RULE.test(lines[index])) {
+        // A ragged row is normal in hand-written markdown; pad it rather than drop it.
+        const cells = tableCells(lines[index++]);
+        rows.push(header.map((_, column) => cells[column] ?? ""));
+      }
+      blocks.push({ kind: "table", header, align: header.map((_, column) => align[column] ?? "left"), rows });
+      continue;
+    }
     if (RULE.test(line)) { blocks.push({ kind: "rule" }); index += 1; continue; }
     const heading = HEADING.exec(line);
     if (heading) {
@@ -77,6 +103,7 @@ export function parseMarkdown(source: string): Block[] {
     while (index < lines.length) {
       const next = lines[index];
       if (!next.trim() || FENCE.test(next) || HEADING.test(next) || BULLET.test(next) || NUMBERED.test(next) || QUOTE.test(next) || RULE.test(next)) break;
+      if (TABLE_ROW.test(next) && TABLE_RULE.test(lines[index + 1] ?? "")) break;
       paragraph.push(next.trim());
       index += 1;
     }
@@ -128,29 +155,68 @@ export function parseInline(source: string): Span[] {
   return spans;
 }
 
-function Inline({ text }: { text: string }) {
+/**
+ * Plain text with the mentions picked out.
+ *
+ * Only in the runs that stayed text: an `@name` inside a code span is a literal, and a
+ * link's label belongs to the link.
+ */
+export function MentionText({ text, mentions }: { text: string; mentions?: string[] }) {
+  if (!mentions?.length) return <>{text}</>;
+  return <>{splitMentions(text, mentions).map((run, index) => (run.mention
+    ? <b key={index} className="mention" title={run.mention === "all" ? "Every agent in this room" : run.mention}>{run.text}</b>
+    : <span key={index}>{run.text}</span>))}</>;
+}
+
+function Inline({ text, mentions }: { text: string; mentions?: string[] }) {
   return <>{parseInline(text).map((span, index) => {
     if (span.kind === "code") return <code key={index}>{span.text}</code>;
     if (span.kind === "strong") return <strong key={index}>{span.text}</strong>;
     if (span.kind === "em") return <em key={index}>{span.text}</em>;
     if (span.kind === "link") return <a key={index} href={span.href} target="_blank" rel="noreferrer noopener">{span.text}</a>;
-    return <span key={index}>{span.text}</span>;
+    return <MentionText key={index} text={span.text} mentions={mentions} />;
   })}</>;
 }
 
-export function Markdown({ text }: { text: string }) {
+/** @param mentions The agent roster, so an `@name` that would dispatch is marked as one. */
+/**
+ * A fenced block, with the two things a reader wants from one: what language it is, and
+ * a way to take it. Long lines scroll rather than wrap — a wrapped log is a worse log.
+ */
+function CodeBlock({ language, content }: { language: string; content: string }) {
+  const { copied, copy } = useCopy();
+  return <div className="code-block">
+    <div className="code-bar">
+      <span className="code-language">{language || "text"}</span>
+      <button
+        className={`sm link code-copy${copied ? " done" : ""}`}
+        onClick={() => void copy(content)}
+        aria-label="Copy this code block"
+      >{copied ? "Copied" : "Copy"}</button>
+    </div>
+    <pre><code>{content}</code></pre>
+  </div>;
+}
+
+export function Markdown({ text, mentions }: { text: string; mentions?: string[] }) {
   return <div className="markdown">{parseMarkdown(text).map((block, index) => {
-    if (block.kind === "code") return <pre key={index}><code>{block.content}</code></pre>;
+    if (block.kind === "code") return <CodeBlock key={index} language={block.language} content={block.content} />;
+    if (block.kind === "table") return <div className="table-scroll" key={index}><table className="md-table">
+      <thead><tr>{block.header.map((cell, column) => <th key={column} style={{ textAlign: block.align[column] }}><Inline text={cell} mentions={mentions} /></th>)}</tr></thead>
+      <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>
+        {row.map((cell, column) => <td key={column} style={{ textAlign: block.align[column] }}><Inline text={cell} mentions={mentions} /></td>)}
+      </tr>)}</tbody>
+    </table></div>;
     if (block.kind === "rule") return <hr key={index} />;
-    if (block.kind === "quote") return <blockquote key={index}><Inline text={block.text} /></blockquote>;
+    if (block.kind === "quote") return <blockquote key={index}><Inline text={block.text} mentions={mentions} /></blockquote>;
     if (block.kind === "list") {
-      const items = block.items.map((item, position) => <li key={position}><Inline text={item} /></li>);
+      const items = block.items.map((item, position) => <li key={position}><Inline text={item} mentions={mentions} /></li>);
       return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>;
     }
     if (block.kind === "heading") {
       const Tag = `h${Math.min(block.level + 2, 6)}` as keyof JSX.IntrinsicElements;
-      return <Tag key={index}><Inline text={block.text} /></Tag>;
+      return <Tag key={index}><Inline text={block.text} mentions={mentions} /></Tag>;
     }
-    return <p key={index}><Inline text={block.text} /></p>;
+    return <p key={index}><Inline text={block.text} mentions={mentions} /></p>;
   })}</div>;
 }

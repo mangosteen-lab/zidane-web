@@ -59,3 +59,36 @@ describe("markdown inline spans", () => {
     ]);
   });
 });
+
+describe("tables", () => {
+  const source = [
+    "| Build | P/F/S | Links |",
+    "|---|:---:|---:|",
+    "| 11.6.1000 | 141/0/0 | [log](https://ci.example/1) |",
+    "| 11.6.1001 | 261/194/0 |",
+  ].join("\n");
+
+  it("reads a header, its alignment, and its body", () => {
+    const [block] = parseMarkdown(source);
+    expect(block).toEqual({
+      kind: "table",
+      header: ["Build", "P/F/S", "Links"],
+      align: ["left", "center", "right"],
+      rows: [
+        ["11.6.1000", "141/0/0", "[log](https://ci.example/1)"],
+        // A ragged row is padded rather than dropped.
+        ["11.6.1001", "261/194/0", ""],
+      ],
+    });
+  });
+
+  it("does not swallow the paragraph above it", () => {
+    const blocks = parseMarkdown(`Behave summary\n${source}`);
+    expect(blocks.map((block) => block.kind)).toEqual(["paragraph", "table"]);
+    expect(blocks[0]).toEqual({ kind: "paragraph", text: "Behave summary" });
+  });
+
+  it("leaves a pipe table with no delimiter row as prose", () => {
+    expect(parseMarkdown("| just | text |").map((block) => block.kind)).toEqual(["paragraph"]);
+  });
+});

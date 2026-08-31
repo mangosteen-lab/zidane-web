@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AVATAR_TONES, avatarTone, dayLabel, initials, opensNewDay, sameBlock } from "./chatFormat";
+import { AVATAR_TONES, avatarTone, conversationTotals, dayLabel, initials, opensNewDay, sameBlock, unreadCount } from "./chatFormat";
 
 const at = (iso: string) => new Date(iso).getTime() / 1000;
 
@@ -84,5 +84,36 @@ describe("dayLabel", () => {
     expect(label).not.toBe("Today");
     expect(label).not.toBe("Yesterday");
     expect(label).toMatch(/1/);
+  });
+});
+
+describe("unread counts", () => {
+  const activity = {
+    rooms: [{ room_id: "r1", messages: 12, last_message_at: 4 }],
+    agents: [
+      { agent_id: "a1", messages: 3, last_message_at: 9 },
+      { agent_id: "a2", messages: 0, last_message_at: null },
+    ],
+  };
+
+  it("keys rooms and agents apart, so an id shared between them cannot collide", () => {
+    expect(conversationTotals(activity)).toEqual({ "room:r1": 12, "agent:a1": 3, "agent:a2": 0 });
+    expect(conversationTotals({ rooms: [], agents: [] })).toEqual({});
+  });
+
+  it("counts what has arrived since the conversation was last read", () => {
+    const totals = conversationTotals(activity);
+    expect(unreadCount(totals, { "room:r1": 10 }, "room:r1")).toBe(2);
+    expect(unreadCount(totals, { "room:r1": 12 }, "room:r1")).toBe(0);
+  });
+
+  it("treats a conversation never opened as entirely unread", () => {
+    expect(unreadCount(conversationTotals(activity), {}, "agent:a1")).toBe(3);
+    expect(unreadCount(conversationTotals(activity), {}, "agent:a2")).toBe(0);
+  });
+
+  it("clamps at nothing when history was deleted under a read count", () => {
+    expect(unreadCount({ "room:r1": 2 }, { "room:r1": 12 }, "room:r1")).toBe(0);
+    expect(unreadCount({}, { "room:gone": 4 }, "room:gone")).toBe(0);
   });
 });

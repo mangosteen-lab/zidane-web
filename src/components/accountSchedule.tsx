@@ -1,6 +1,8 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSchedule, AgentTarget, ScheduleSummary, scheduleSupported } from "./agentSchedule";
 import { api } from "../lib/api";
+import { Icon, IconName } from "./icons";
+import { avatarTone, initials } from "../lib/chatFormat";
 
 type FleetAgent = AgentTarget & { description?: string; agent_version?: string };
 
@@ -35,12 +37,23 @@ function summaryLine(summary: ScheduleSummary | undefined): ReactNode {
   if (!summary) return <span className="muted small">Loading…</span>;
   if (!summary.total) return <span className="muted small">No tasks</span>;
   const paused = summary.total - summary.enabled;
-  return <span className="muted small">
+  return <span className="muted small agent-counts">
     {summary.total} task{summary.total === 1 ? "" : "s"}
     {summary.running > 0 && <> · <b className="live-count">{summary.running} running</b></>}
     {paused > 0 && <> · {paused} paused</>}
     {summary.failing > 0 && <> · <b className="bad">{summary.failing} failing</b></>}
   </span>;
+}
+
+/** One compact counter: what it counts, and the number, with the number leading. */
+function Stat({ label, value, icon, tone }: { label: string; value: number; icon: IconName; tone?: "ok" | "live" }) {
+  return <div className={`stat${tone ? ` ${tone}` : ""}`}>
+    <div className="stat-head">
+      <small>{label}</small>
+      <Icon name={icon} className="stat-icon" />
+    </div>
+    <b>{value}</b>
+  </div>;
 }
 
 /**
@@ -52,7 +65,11 @@ function summaryLine(summary: ScheduleSummary | undefined): ReactNode {
  * scheduler — every card is a relay to its own agent, which is why a collapsed card
  * stops polling and an offline agent is unreadable rather than stale.
  */
-export function AccountSchedule({ manage }: { manage: (agentId: string) => void }) {
+export function AccountSchedule({ manage, resume }: {
+  manage: (agentId: string) => void;
+  /** Open a finished run's thread, which is where its session can be picked up. */
+  resume?: (agentId: string, conversationId: string) => void;
+}) {
   const [agents, setAgents] = useState<FleetAgent[]>([]);
   const [summaries, setSummaries] = useState<Record<string, ScheduleSummary>>({});
   // Only an explicit choice is stored; everything readable starts open, which is what
@@ -103,27 +120,27 @@ export function AccountSchedule({ manage }: { manage: (agentId: string) => void 
     setOpen(Object.fromEntries(readable.map((agent) => [agent.agent_id, value])));
   }
 
-  return <section>
+  return <section className="schedule-page">
     <div className="page-head">
-      <div>
+      <div className="page-head-title">
         <h1>Schedule</h1>
         <div className="sub">
           Every registered agent's scheduled tasks, grouped by agent. Each list is read from the agent
           itself — runs happen there, silently, outside its chat capacity.
         </div>
       </div>
-      <div className="row">
+      <div className="row toolbar">
+        <button className="sm" onClick={load}>Refresh</button>
         {readable.length > 1 && <button className="sm" onClick={() => setAll(!anyOpen)}>{anyOpen ? "Collapse all" : "Expand all"}</button>}
-        <button onClick={load}>Refresh</button>
       </div>
     </div>
     <ErrorBanner value={error} />
 
-    {readable.length > 0 && <div className="stat-grid">
-      <div className="stat"><small>Agents</small><b>{agents.length}</b></div>
-      <div className="stat"><small>Readable now</small><b>{readable.length}</b></div>
-      <div className="stat"><small>Scheduled tasks</small><b>{totals.tasks}</b></div>
-      <div className="stat"><small>Running now</small><b className={totals.running ? "live-count" : ""}>{totals.running}</b></div>
+    {readable.length > 0 && <div className="stat-grid schedule-stats">
+      <Stat label="Agents" icon="agents" value={agents.length} />
+      <Stat label="Reachable" icon="signal" value={readable.length} tone={readable.length ? "ok" : undefined} />
+      <Stat label="Scheduled" icon="calendar" value={totals.tasks} />
+      <Stat label="Running" icon="pulse" value={totals.running} tone={totals.running ? "live" : undefined} />
     </div>}
 
     {ordered.map((agent) => {
@@ -135,18 +152,28 @@ export function AccountSchedule({ manage }: { manage: (agentId: string) => void 
           onClick={() => setOpen({ ...open, [agent.agent_id]: !expanded })}
           disabled={Boolean(reason)}
           aria-expanded={expanded}
+          title={reason ? undefined : expanded ? "Collapse this agent" : "Expand this agent"}
         >
           <span className="chevron" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+          <span className={`chat-avatar sm tone-${avatarTone(agent.name)}`} aria-hidden="true">{initials(agent.name)}</span>
           <b>{agent.name}</b>
         </button>
-        <span className={`badge ${agent.online ? "ONLINE" : "OFFLINE"}`}>{agent.online ? "ONLINE" : "OFFLINE"}</span>
+        <span className={`badge state-pill ${agent.online ? "ONLINE" : "OFFLINE"}`}>
+          <span className={`dot ${agent.online ? "ONLINE" : "OFFLINE"}`} aria-hidden="true" />
+          {agent.online ? "Online" : "Offline"}
+        </span>
         {reason ? <span className="muted small">{reason}</span> : summaryLine(summaries[agent.agent_id])}
         <button className="sm link push" onClick={() => manage(agent.agent_id)}>Open agent →</button>
       </div>;
 
       return <div className="card fleet-schedule-card" key={agent.agent_id}>
         {expanded
-          ? <AgentSchedule agent={agent} heading={heading} onSummary={reporterFor(agent.agent_id)} />
+          ? <AgentSchedule
+              agent={agent}
+              heading={heading}
+              onSummary={reporterFor(agent.agent_id)}
+              resume={resume && ((conversationId) => resume(agent.agent_id, conversationId))}
+            />
           : <div className="spread schedule-head">{heading}</div>}
       </div>;
     })}
