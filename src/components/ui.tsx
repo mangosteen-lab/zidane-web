@@ -20,7 +20,6 @@ import {
   Children, ReactElement, ReactNode, cloneElement, isValidElement, useEffect, useId, useRef, useState,
 } from "react";
 import { Icon, IconName } from "./icons";
-import { ApiError } from "../lib/api";
 import { avatarTone, initials } from "../lib/chatFormat";
 
 /* ------------------------------------------------------------------ tone */
@@ -33,14 +32,18 @@ export type Tone = "neutral" | "ok" | "info" | "warn" | "danger" | "accent";
 /**
  * What to put in front of a person when something failed.
  *
- * The control plane already answers with a written sentence, so that is shown as-is.
- * Anything else — a dropped connection, a bug — is not something a user can act on, so
- * it becomes one plain line instead of a stack trace.
+ * The control plane already answers with a written sentence, so an `ApiError` is shown
+ * as-is. Anything else — a dropped connection, a bug — is not something a user can act
+ * on, so it becomes one plain line instead of a stack trace.
+ *
+ * An `ApiError` is recognised by its shape rather than by importing the class: this
+ * module is the design system, and nothing in it should drag the API client — and the
+ * `localStorage` it reads on import — into a component that only wanted a button.
  */
 export function errorMessage(value: unknown, fallback = "Something went wrong. Try again."): string {
   if (!value) return "";
-  if (value instanceof ApiError) return value.message;
   if (value instanceof globalThis.Error) {
+    if ("status" in value && "code" in value) return value.message;
     return /fetch|network|load failed/i.test(value.message) ? "Unable to reach the server." : value.message;
   }
   return typeof value === "string" && value ? value : fallback;

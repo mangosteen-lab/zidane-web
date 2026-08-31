@@ -231,6 +231,17 @@ auto-dismiss. Anything a person must act on is a `Banner` or a dialog.
 Initials on a tone derived deterministically from the name, so an agent keeps one colour
 everywhere and between sessions. Sizes `xs · sm · md · lg`; `md` (30px) in dense contexts.
 
+### Row actions
+
+A row's actions read left to right as: the quick operational one (icon-only, with a
+tooltip that says what it does or why it is unavailable), the one that opens the thing,
+then `⋯` for everything else. The Agents list is the reference — sync, Manage, overflow.
+An action that takes a moment sets `busy` on its `IconButton`, which swaps the glyph for
+a spinner in place rather than moving anything.
+
+An action that fails is not a page that failed to load: keep the two errors apart, so a
+failed sync does not claim the list is broken.
+
 ### Chat conversations
 
 Chat is a list of conversations, not a transcript. A room or a direct message shows the

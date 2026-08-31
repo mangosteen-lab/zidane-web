@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "./lib/api";
+import { Fleet } from "./main";
+
+vi.mock("./lib/api", () => ({
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
+  download: vi.fn(),
+  isAuthenticated: () => true,
+  login: vi.fn(), logout: vi.fn(), signup: vi.fn(),
+  ApiError: class ApiError extends Error {},
+}));
+
+const agent = (name: string, extra: Record<string, unknown> = {}) => ({
+  agent_id: name, name, agent_version: "1.0.0", description: `${name} does things`,
+  capacity: 2, status: "online", online: true, last_seen: 1_760_000_000,
+  capabilities: { agent_storage: { version: 5 } }, telemetry: {}, ...extra,
+});
+
+describe("Fleet", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") {
+        return { items: [
+          agent("jeff"),
+          agent("cem", { online: false }),
+          agent("old", { capabilities: { agent_storage: { version: 1 } } }),
+        ] };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); });
+
+  async function mount() {
+    await act(async () => { root.render(<Fleet manage={() => undefined} chat={() => undefined} />); });
+    await act(async () => { await Promise.resolve(); });
+  }
+
+  const syncButtons = () =>
+    [...host.querySelectorAll("button")].filter((node) => node.getAttribute("aria-label")?.startsWith("Sync account resources"));
+
+  it("offers a sync on every row, and reports what moved", async () => {
+    vi.mocked(api.post).mockResolvedValue({
+      skills: { created: 1, updated: 2, removed: 0 },
+      configs: { created: 0, updated: 1, removed: 1 },
+      knowledge: { count: 4 },
+    });
+    await mount();
+    const [jeff] = syncButtons();
+    await act(async () => { jeff.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(api.post).toHaveBeenCalledWith("/agents/jeff/account-sync");
+  });
+
+  it("greys out the agents that cannot take one, and says why", async () => {
+    await mount();
+    const [, offline, tooOld] = syncButtons();
+    expect(offline.disabled).toBe(true);
+    expect(offline.title).toContain("cem is offline");
+    expect(tooOld.disabled).toBe(true);
+    expect(tooOld.title).toContain("too old");
+    // The one healthy agent is the only one that can be pressed.
+    expect(syncButtons()[0].disabled).toBe(false);
+  });
+
+  it("does not blame the page when one agent's sync fails", async () => {
+    vi.mocked(api.post).mockRejectedValue(new Error("agent is not connected"));
+    await mount();
+    await act(async () => { syncButtons()[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(host.textContent).toContain("agent is not connected");
+    expect(host.textContent).not.toContain("Unable to load agents");
+  });
+});

@@ -37,9 +37,15 @@ function SyncBadge({ sync }: { sync: boolean }) {
   >{sync ? "Synced" : "Agent"}</Badge>;
 }
 
-function storageSupported(agent: AgentTarget) {
+/**
+ * Whether this agent can hold account resources at all.
+ *
+ * Version 2 is the first to store secrets as key/value maps and accept account syncs.
+ * Exported because the fleet list offers the same sync and has to grey out the same
+ * agents — one rule, in one place.
+ */
+export function storageSupported(agent: AgentTarget) {
   const capability = agent.capabilities?.agent_storage;
-  // Version 2 is the first to store secrets as key/value maps and accept account syncs.
   return Boolean(capability && typeof capability === "object" && Number((capability as {version?: unknown}).version) >= 2);
 }
 
@@ -49,9 +55,25 @@ function StorageNotice({ agent }: { agent: AgentTarget }) {
 }
 
 type SyncCounts = { created?: number; updated?: number; removed?: number };
+type SyncResult = { skills?: SyncCounts; configs?: SyncCounts; knowledge?: {count?: number} };
+
+/**
+ * Pull everything this agent may see from the account, and say what moved.
+ *
+ * Shared with the fleet list so both places run the same request and report it in the
+ * same words — a sync started from a row and one started from the agent's own page are
+ * the same operation, and should not read like two.
+ */
+export async function syncFromAccount(agentId: string): Promise<string> {
+  const result = await api.post<SyncResult>(`/agents/${agentId}/account-sync`);
+  const describe = (part?: SyncCounts) =>
+    `${part?.created ?? 0} added, ${part?.updated ?? 0} updated, ${part?.removed ?? 0} removed`;
+  return `Skills: ${describe(result.skills)}. Config maps: ${describe(result.configs)}. `
+    + `Knowledge: ${result.knowledge?.count ?? 0} held.`;
+}
 type AccountArticle = { knowledge_id: string; parent_id: string | null; name: string; description: string; tags: string[]; visibility: string; agent_ids: string[] };
 
-const SYNC_HELP =
+export const SYNC_HELP =
   "Brings across every skill, config map, and knowledge article this agent may see, "
   + "refreshes the copies it already has, and deletes the ones it may no longer see. "
   + "Anything created on the agent itself is left alone.";
@@ -389,10 +411,7 @@ export function AgentResources({ agent }: { agent: AgentTarget }) {
   async function resync() {
     setBusy(true); setError(null);
     try {
-      const result = await api.post<{skills?: SyncCounts; configs?: SyncCounts; knowledge?: {count?: number}}>(`/agents/${agent.agent_id}/account-sync`);
-      const describe = (part?: SyncCounts) =>
-        `${part?.created ?? 0} added, ${part?.updated ?? 0} updated, ${part?.removed ?? 0} removed`;
-      toast(`Skills: ${describe(result.skills)}. Config maps: ${describe(result.configs)}. Knowledge: ${result.knowledge?.count ?? 0} held.`);
+      toast(await syncFromAccount(agent.agent_id));
       setReload((current) => current + 1);
     } catch (exception) { setError(exception); } finally { setBusy(false); }
   }
@@ -403,7 +422,7 @@ export function AgentResources({ agent }: { agent: AgentTarget }) {
       <Tabs items={sections} value={section} onChange={setSection} label="Agent resource kind" />
       <div className="section-actions">
         <button className="btn-secondary" onClick={() => void resync()} disabled={busy || !available} title={SYNC_HELP}>
-          <Icon name="refresh" /> {busy ? "Syncing…" : "Sync from account"}
+          <Icon name="download" /> {busy ? "Syncing…" : "Sync from account"}
         </button>
       </div>
     </div>

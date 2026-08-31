@@ -11,7 +11,7 @@ import {
   Toolbar, Tone, errorMessage, useConfirm,
 } from "./components/ui";
 import { AgentSchedule } from "./components/agentSchedule";
-import { AgentResources } from "./components/agentStorage";
+import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
@@ -1615,16 +1615,42 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
 }
 
 /** Every registered agent, and how each one is doing. */
-function Fleet({ manage, chat }: { manage: (agentId: string) => void; chat: (agentId: string) => void }) {
+export function Fleet({ manage, chat }: { manage: (agentId: string) => void; chat: (agentId: string) => void }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [query, setQuery] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [syncing, setSyncing] = useState("");
   const [error, setError] = useState<unknown>(null);
+  // An action that failed is not a page that failed to load, and should not claim to be.
+  const [actionError, setActionError] = useState<unknown>(null);
+  const toast = useToast();
   const load = () => api.get<{items: Agent[]}>("/agents")
     .then((result) => { setAgents(result.items); setError(null); })
     .catch(setError)
     .finally(() => setLoaded(true));
   useEffect(() => { void load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, []);
+
+  /**
+   * Push the account's resources at one agent, from the row it belongs to.
+   *
+   * The same request the agent's own Resources panel makes — this is the shortcut, not a
+   * second implementation. It is here because the account is where skills and config maps
+   * are edited, and afterwards the question is always "and now get it onto that agent".
+   */
+  async function sync(agent: Agent) {
+    setSyncing(agent.agent_id);
+    setActionError(null);
+    try { toast(<><b>{agent.name}</b> synced. {await syncFromAccount(agent.agent_id)}</>); }
+    catch (exception) { setActionError(exception); }
+    finally { setSyncing(""); }
+  }
+
+  /** Why a sync is not on offer, in the words the agent page uses. */
+  function syncBlocked(agent: Agent): string {
+    if (!agent.online) return `${agent.name} is offline — a sync is applied by the agent itself.`;
+    if (!storageSupported(agent)) return `${agent.name} is too old to accept an account sync. Update and reconnect it.`;
+    return "";
+  }
 
   const needle = query.trim().toLowerCase();
   const shown = agents.filter((agent) => !needle
@@ -1639,6 +1665,7 @@ function Fleet({ manage, chat }: { manage: (agentId: string) => void; chat: (age
       actions={<button className="btn-secondary btn-icon" onClick={() => void load()} title="Refresh" aria-label="Refresh"><Icon name="refresh" /></button>}
     />
     <ErrorNotice error={error} retry={() => void load()} title="Unable to load agents." />
+    {Boolean(actionError) && <Banner tone="danger" onDismiss={() => setActionError(null)}>{errorMessage(actionError)}</Banner>}
 
     {(agents.length > 0 || !loaded) && <Toolbar className="resource-toolbar" >
       <SearchField value={query} onChange={setQuery} placeholder="Search agents…" />
@@ -1677,6 +1704,14 @@ function Fleet({ manage, chat }: { manage: (agentId: string) => void; chat: (age
                 </div></td>
                 <td className="muted nowrap" title={exactTime(agent.last_seen)}>{formatAgo(agent.last_seen)}</td>
                 <td className="row-actions"><div className="row">
+                  <IconButton
+                    icon="download"
+                    label={`Sync account resources to ${agent.name}`}
+                    title={syncBlocked(agent) || SYNC_HELP}
+                    onClick={() => void sync(agent)}
+                    busy={syncing === agent.agent_id}
+                    disabled={Boolean(syncBlocked(agent)) || Boolean(syncing)}
+                  />
                   <button className="btn-secondary btn-sm" onClick={() => manage(agent.agent_id)}>Manage</button>
                   <OverflowMenu label={`More actions for ${agent.name}`}>
                     <MenuItem icon="chat" onClick={() => chat(agent.agent_id)}>Open chat</MenuItem>

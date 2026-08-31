@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, IconName } from "./icons";
+import { Spinner } from "./ui";
 import { useToast } from "./toast";
 
 /**
@@ -63,18 +64,23 @@ export function CopyableId({ value, label, title }: { value: string; label: stri
  * Always labelled: the tooltip and the accessible name come from the same string, so
  * one cannot be added without the other.
  */
-export function IconButton({ icon, label, onClick, disabled, variant = "ghost", active, className }: {
+export function IconButton({ icon, label, onClick, disabled, variant = "ghost", active, busy, className, title }: {
   icon: IconName; label: string; onClick: () => void; disabled?: boolean;
-  variant?: "ghost" | "secondary"; active?: boolean; className?: string;
+  variant?: "ghost" | "secondary"; active?: boolean;
+  /** Work in flight: the glyph becomes a spinner and the control stops accepting clicks. */
+  busy?: boolean;
+  className?: string;
+  /** A longer explanation than the label, when the label alone does not say enough. */
+  title?: string;
 }) {
   return <button
     type="button"
     className={`btn-${variant} btn-icon${active ? " active" : ""}${className ? ` ${className}` : ""}`}
     onClick={onClick}
-    disabled={disabled}
-    title={label}
+    disabled={disabled || busy}
+    title={title ?? label}
     aria-label={label}
-  ><Icon name={icon} /></button>;
+  >{busy ? <Spinner label={label} /> : <Icon name={icon} />}</button>;
 }
 
 /**
