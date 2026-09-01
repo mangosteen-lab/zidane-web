@@ -121,13 +121,15 @@ describe("unread counts", () => {
   });
 });
 
-describe("$commands", () => {
+describe("$skill and \\built-in commands", () => {
   it("offers completion only while the name is being typed at the front", () => {
-    expect(commandToken("$", 1)).toBe("");
-    expect(commandToken("$pr-fi", 6)).toBe("pr-fi");
+    expect(commandToken("$", 1)).toEqual({ sigil: "$", name: "" });
+    expect(commandToken("$pr-fi", 6)).toEqual({ sigil: "$", name: "pr-fi" });
+    // A backslash completes the built-ins instead, under the same rules.
+    expect(commandToken("\\w", 2)).toEqual({ sigil: "\\", name: "w" });
     // Settled: a space after the name ends the completion.
     expect(commandToken("$pr-fill ", 9)).toBe(null);
-    // A dollar anywhere but the front is ordinary text, as it is on the agent.
+    // A dollar or a backslash anywhere but the front is ordinary text, as on the agent.
     expect(commandToken("run $pr-fill", 12)).toBe(null);
     expect(commandToken("$5", 2)).toBe(null);
   });
@@ -139,9 +141,13 @@ describe("$commands", () => {
 
   it("splits a sent message into its command and the rest", () => {
     expect(splitCommand("$pr-fill https://example.test/pull/1")).toEqual({
-      name: "pr-fill", rest: "https://example.test/pull/1",
+      sigil: "$", name: "pr-fill", rest: "https://example.test/pull/1",
     });
-    expect(splitCommand("$deploy")).toEqual({ name: "deploy", rest: "" });
+    expect(splitCommand("$deploy")).toEqual({ sigil: "$", name: "deploy", rest: "" });
+    // The sigil is carried through, so the chip shows what was actually typed.
+    expect(splitCommand("\\watch 15 the build")).toEqual({
+      sigil: "\\", name: "watch", rest: "15 the build",
+    });
     expect(splitCommand("no command here")).toBe(null);
   });
 });

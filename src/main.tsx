@@ -15,8 +15,8 @@ import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
-  BUILT_IN_COMMANDS, ChatActivity, clockTime, commandKey, commandToken, conversationTotals,
-  dayLabel, opensNewDay, sameBlock, splitCommand, unreadCount,
+  BUILT_IN_COMMANDS, ChatActivity, clockTime, CommandSigil, commandKey, commandToken,
+  conversationTotals, dayLabel, opensNewDay, sameBlock, splitCommand, unreadCount,
 } from "./lib/chatFormat";
 import {
   exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatStamp, plural,
@@ -173,12 +173,15 @@ type Post = { id: string; author: string; time: number; body: ReactNode; message
  */
 function MessageBody({ message, mentions }: { message: Message; mentions: string[] }) {
   if (message.kind === "task_report") return <TaskEvent message={message} mentions={mentions} />;
-  // A `$skill` command is stored as it was typed and resolved on the agent, so it is
-  // still here to be shown — as the instruction it is, rather than as stray text.
+  // A command is stored as it was typed and resolved on the agent, so it is still here
+  // to be shown — as the instruction it is, rather than as stray text.
   const command = message.author_type === "user" ? splitCommand(message.text) : null;
+  const builtIn = command?.sigil === "\\";
   return <div className="chat-text">
-    {command && <span className="command-chip" title={`Runs the ${command.name} skill on the agent`}>
-      <Icon name="spark" />${command.name}
+    {command && <span className="command-chip" title={builtIn
+      ? `Runs the built-in ${command.name} command on the agent`
+      : `Runs the ${command.name} skill on the agent`}>
+      <Icon name="spark" />{command.sigil}{command.name}
     </span>}
     {command
       ? <MentionText text={command.rest} mentions={mentions} />
@@ -479,7 +482,9 @@ function useStream(path: string) {
  * The skills a `$command` can name, read from the agents in the conversation.
  *
  * Skills are agent-owned, so this is an RPC to each agent — fetched once when the
- * conversation opens rather than polled. An offline agent simply contributes none.
+ * conversation opens rather than polled. An offline agent simply contributes none —
+ * which is why the built-ins are not in here: they work on every agent, online or not,
+ * and are completed from their own sigil instead.
  */
 function useSkills(agentIds: string[]) {
   const [skills, setSkills] = useState<SkillHint[]>([]);
@@ -487,7 +492,7 @@ function useSkills(agentIds: string[]) {
   useEffect(() => {
     let live = true;
     const ids = key ? key.split(",") : [];
-    if (!ids.length) { setSkills(BUILT_IN_COMMANDS); return; }
+    if (!ids.length) { setSkills([]); return; }
     void Promise.all(ids.map((id) => api.get<{items: SkillHint[]}>(`/agents/${id}/skills`).catch(() => ({ items: [] }))))
       .then((results) => {
         if (!live) return;
@@ -499,9 +504,7 @@ function useSkills(agentIds: string[]) {
             if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), { name, description: item.description });
           }
         }
-        // The built-ins lead: they work on every agent, including one that is offline
-        // and could not be asked what skills it has.
-        setSkills([...BUILT_IN_COMMANDS, ...[...seen.values()].sort((left, right) => left.name.localeCompare(right.name))]);
+        setSkills([...seen.values()].sort((left, right) => left.name.localeCompare(right.name)));
       });
     return () => { live = false; };
   }, [key]);
@@ -509,28 +512,31 @@ function useSkills(agentIds: string[]) {
 }
 
 /**
- * `$skill` completion in the composer.
+ * `$skill` and `\built-in` completion in the composer.
  *
  * A command is only a command as the first thing in a message — that is what the agent
- * resolves — so the menu opens on a `$` at the front and nowhere else. The agent has
- * the last word on what a name means; this only saves the typing and the guessing.
+ * resolves — so the menu opens on a leading `$` or `\` and nowhere else. Which sigil was
+ * typed decides what is offered: `$` the agent's installed skills, `\` the handful of
+ * commands built into every agent. The agent has the last word on what a name means;
+ * this only saves the typing and the guessing.
  */
 function useCommands(skills: SkillHint[]) {
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<{ sigil: CommandSigil; name: string } | null>(null);
   const [highlight, setHighlight] = useState(0);
   const matches = useMemo(() => {
-    if (token === null) return [];
-    const prefix = commandKey(token);
-    return skills.filter((skill) => commandKey(skill.name).startsWith(prefix)).slice(0, 8);
+    if (!token) return [];
+    const prefix = commandKey(token.name);
+    const source = token.sigil === "\\" ? BUILT_IN_COMMANDS : skills;
+    return source.filter((skill) => commandKey(skill.name).startsWith(prefix)).slice(0, 8);
   }, [token, skills]);
 
   function complete(name: string, text: string, setText: (next: string) => void, caret: number) {
-    setText(`$${name} ${text.slice(caret)}`);
+    setText(`${token?.sigil ?? "$"}${name} ${text.slice(caret)}`);
     setToken(null);
   }
 
   function keyDown(event: React.KeyboardEvent<HTMLTextAreaElement>, text: string, setText: (next: string) => void) {
-    if (token === null || !matches.length) return;
+    if (!token || !matches.length) return;
     const caret = event.currentTarget.selectionStart;
     if (event.key === "ArrowDown") { event.preventDefault(); setHighlight((current) => (current + 1) % matches.length); return; }
     if (event.key === "ArrowUp") { event.preventDefault(); setHighlight((current) => (current - 1 + matches.length) % matches.length); return; }
@@ -543,12 +549,12 @@ function useCommands(skills: SkillHint[]) {
   }
 
   function menu(text: string, setText: (next: string) => void, caret: number) {
-    if (token === null || !matches.length) return null;
+    if (!token || !matches.length) return null;
     return <ul className="mention-menu">{matches.map((skill, index) => <li key={skill.name}>
       {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
       <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(skill.name, text, setText, caret); }}>
         <Icon name="spark" />
-        <span className="name">${skill.name}</span>
+        <span className="name">{token.sigil}{skill.name}</span>
         {skill.description && <span className="hint">{skill.description}</span>}
       </button>
     </li>)}</ul>;
@@ -692,7 +698,7 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
         placeholder={offline ? `${agent?.name} is offline` : scope.kind === "room" ? "Start a conversation in this room" : `Start a conversation with ${agent?.name}`}
         hint={offline
           ? "Agent is offline — bring it online to start one"
-          : <><b>$</b> runs a skill · {scope.kind === "room" ? <><b>@</b> mentions · </> : null}<b>Enter</b> sends</>}
+          : <><b>$</b> runs a skill · <b>\</b> a built-in · {scope.kind === "room" ? <><b>@</b> mentions · </> : null}<b>Enter</b> sends</>}
       />
     </div>
   </section>;
@@ -861,7 +867,7 @@ function TopicView({ threadId, agent, agents, back, action }: {
         placeholder={offline ? `${owner?.name} is offline` : `Reply in ${title}`}
         hint={offline
           ? "Agent is offline — replies wait until it reconnects"
-          : <><b>$</b> runs a skill · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>}
+          : <><b>$</b> runs a skill · <b>\</b> a built-in · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>}
       />
     </div>
   </section>;

@@ -138,13 +138,24 @@ describe("Chat", () => {
     expect(host.textContent).not.toContain("Checking back");
   });
 
-  it("offers the built-in commands, which need no skill installed", async () => {
+  it("offers the built-in commands on a backslash, which need no skill installed", async () => {
+    await mount({ open: { agentId: "a1" } });
+    const box = await type("\\w");
+    await act(async () => {
+      box.setSelectionRange(2, 2);
+      box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["\\watch"]);
+  });
+
+  it("keeps the two sigils apart: a dollar offers skills, never a built-in", async () => {
     await mount({ open: { agentId: "a1" } });
     const box = await type("$w");
     await act(async () => {
       box.setSelectionRange(2, 2);
       box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["$watch"]);
+    // `$watch` would mean a skill called `watch`, and this agent has none.
+    expect(host.querySelectorAll(".mention-menu .name").length).toBe(0);
   });
 });

@@ -94,16 +94,22 @@ export function unreadCount(
   return Math.max(0, (totals[key] ?? 0) - (seen[key] ?? 0));
 }
 
-/* ------------------------------------------------------------- $commands
+/* --------------------------------------------------- $skills and \built-ins
  *
  * A message may open with `$skill args…`, which tells the agent to do the work with
- * that skill. The agent is what resolves it — it owns the skills and knows which are
- * installed — so everything here is presentation: completing the name while it is
- * typed, and showing it as a command once it has been sent.
+ * that skill, or with `\watch`/`\unwatch`, which drive the agent's own follow-up
+ * machinery rather than naming a skill. The agent is what resolves either — it owns the
+ * skills and knows which are installed — so everything here is presentation: completing
+ * the name while it is typed, and showing it as a command once it has been sent.
  *
- * Deliberately strict about where it may appear: only as the first thing in a message,
- * which is the same rule the agent applies. A dollar anywhere else is ordinary text.
+ * The sigil says which list to look in, and the two never overlap: `$watch` is a skill
+ * called `watch`, `\watch` is the built-in. Deliberately strict about where either may
+ * appear: only as the first thing in a message, which is the same rule the agent
+ * applies. A dollar or a backslash anywhere else is ordinary text.
  */
+
+/** What the sigil at the front of a command means. */
+export type CommandSigil = "$" | "\\";
 
 /**
  * The commands every agent has, whatever skills it carries.
@@ -114,7 +120,7 @@ export function unreadCount(
  * a console that guesses at behaviour would be worse than one that offers less.
  */
 export const BUILT_IN_COMMANDS: { name: string; description: string }[] = [
-  { name: "watch", description: "Check back every few minutes until it is done — $watch [minutes] <what>" },
+  { name: "watch", description: "Check back every few minutes until it is done — \\watch [minutes] <what>" },
   { name: "unwatch", description: "Stop the check-back running on this conversation" },
 ];
 
@@ -126,17 +132,18 @@ export function commandKey(value: string): string {
 /**
  * The command being typed at the caret, or null.
  *
- * Only while the caret sits at the end of a leading `$word` — once there is a space
- * after it the name is settled and the completion menu has nothing left to offer.
+ * Only while the caret sits at the end of a leading `$word` or `\word` — once there is a
+ * space after it the name is settled and the completion menu has nothing left to offer.
+ * The sigil comes back with the name, because it decides which list is being completed.
  */
-export function commandToken(value: string, caret: number): string | null {
+export function commandToken(value: string, caret: number): { sigil: CommandSigil; name: string } | null {
   const before = String(value ?? "").slice(0, caret);
-  const match = /^[ \t]*\$([A-Za-z][A-Za-z0-9._-]*)?$/.exec(before);
-  return match ? match[1] ?? "" : null;
+  const match = /^[ \t]*([$\\])([A-Za-z][A-Za-z0-9._-]*)?$/.exec(before);
+  return match ? { sigil: match[1] as CommandSigil, name: match[2] ?? "" } : null;
 }
 
 /** A sent message's command and the rest of what was written, or null for ordinary text. */
-export function splitCommand(text: string): { name: string; rest: string } | null {
-  const match = /^[ \t]*\$([A-Za-z][A-Za-z0-9._-]*)[ \t]*([\s\S]*)$/.exec(String(text ?? ""));
-  return match ? { name: match[1], rest: match[2].trim() } : null;
+export function splitCommand(text: string): { sigil: CommandSigil; name: string; rest: string } | null {
+  const match = /^[ \t]*([$\\])([A-Za-z][A-Za-z0-9._-]*)[ \t]*([\s\S]*)$/.exec(String(text ?? ""));
+  return match ? { sigil: match[1] as CommandSigil, name: match[2], rest: match[3].trim() } : null;
 }
