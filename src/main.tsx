@@ -1,4 +1,4 @@
-import { Fragment, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, FormEvent, ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { AccountSchedule } from "./components/accountSchedule";
@@ -158,7 +158,11 @@ function Login({ ready }: { ready: () => void }) {
 }
 
 /** One entry in a chat stream, already resolved to who said it and when. */
-type Post = { id: string; author: string; time: number; body: ReactNode; message?: Message; text?: string };
+type Post = {
+  id: string; author: string; time: number; body: ReactNode; message?: Message; text?: string;
+  /** Set when the author is one of this account's agents: what its hover card is about. */
+  agent?: Agent;
+};
 
 /**
  * A message's text.
@@ -222,11 +226,52 @@ function CopyMessage({ text }: { text: string }) {
 }
 
 /** The flat transcript: a block per speaker, a divider per day. */
-function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen }: {
+/**
+ * One message in the stream.
+ *
+ * Its own component so that the agent who wrote it can carry a hover card: the avatar and
+ * the name are in different corners of the block, and a hook per message is what lets
+ * both of them open the one card.
+ */
+function ChatPost({ post, grouped, onOpen, manage }: {
+  post: Post; grouped: boolean; onOpen?: (message: Message) => void;
+  manage?: (agentId: string) => void;
+}) {
+  const hover = useAgentHover(post.agent, manage);
+  const named = Boolean(post.agent && manage);
+  return <div className={`chat-msg ${grouped ? "grouped" : ""}`}>
+    <div className="chat-gutter">
+      {grouped
+        ? <span className="chat-hover-time">{clockTime(post.time)}</span>
+        : <span className={named ? "chat-identity" : undefined} {...hover.trigger}><Avatar name={post.author} /></span>}
+    </div>
+    <div>
+      {!grouped && <div className="chat-meta">
+        <span
+          className={`chat-author ${named ? "chat-identity" : ""}`}
+          tabIndex={named ? 0 : undefined}
+          {...hover.trigger}
+        >{post.author}</span>
+        <span className="chat-time" title={exactTime(post.time)}>{clockTime(post.time)}</span>
+      </div>}
+      {post.body}
+    </div>
+    {/* What you can do to this message, out of the way until it is wanted. */}
+    {post.message && <div className="msg-actions">
+      {onOpen && <button className="msg-action" onClick={() => onOpen(post.message!)} title="Open this conversation" aria-label="Open this conversation"><Icon name="thread" /></button>}
+      <CopyMessage text={post.text ?? post.message.text} />
+    </div>}
+    {hover.card}
+  </div>;
+}
+
+function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen, manage }: {
   posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void;
   trailing?: ReactNode;
   /** Set on a list of conversations: a row is a door into the one it belongs to. */
   onOpen?: (message: Message) => void;
+  /** Set where an agent's card is worth offering: what its Manage button does. */
+  manage?: (agentId: string) => void;
 }) {
   if (!posts.length) return <div className="chat-stream" ref={streamRef} onScroll={onScroll}><div className="chat-blank">{empty}{trailing}</div></div>;
   return <div className="chat-stream" ref={streamRef} onScroll={onScroll}>
@@ -237,18 +282,7 @@ function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen }: {
       const grouped = !divider && sameBlock(previous, post);
       return <Fragment key={post.id}>
         {divider && <div className="chat-day"><span>{dayLabel(post.time)}</span></div>}
-        <div className={`chat-msg ${grouped ? "grouped" : ""}`}>
-          <div className="chat-gutter">{grouped ? <span className="chat-hover-time">{clockTime(post.time)}</span> : <Avatar name={post.author} />}</div>
-          <div>
-            {!grouped && <div className="chat-meta"><span className="chat-author">{post.author}</span><span className="chat-time" title={exactTime(post.time)}>{clockTime(post.time)}</span></div>}
-            {post.body}
-          </div>
-          {/* What you can do to this message, out of the way until it is wanted. */}
-          {post.message && <div className="msg-actions">
-            {onOpen && <button className="msg-action" onClick={() => onOpen(post.message!)} title="Open this conversation" aria-label="Open this conversation"><Icon name="thread" /></button>}
-            <CopyMessage text={post.text ?? post.message.text} />
-          </div>}
-        </div>
+        <ChatPost post={post} grouped={grouped} onOpen={onOpen} manage={manage} />
       </Fragment>;
     })}
     {trailing}
@@ -616,8 +650,12 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
   )));
   mentions.useCaretRestore(text);
   const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
+  const roster = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
   const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
+  /** Who wrote this, when it was an agent — the card in the stream is about that agent. */
+  const wroteIt = (message: Message) =>
+    message.author_type === "user" ? undefined : roster[message.author_id] ?? agent;
 
   /** Open the conversation this message belongs to, starting one if it has none yet. */
   async function open(message: Message) {
@@ -644,6 +682,7 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
   const posts: Post[] = visible.map((message) => ({
     id: message.message_id,
     author: message.author_type === "user" ? "You" : agent?.name ?? names[message.author_id] ?? message.author_id,
+    agent: wroteIt(message),
     time: message.created,
     message,
     text: message.text,
@@ -672,7 +711,7 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
   return <section className="card chat-main">
     {header}
     <div className="chat-body">
-      <ChatStream posts={posts} streamRef={log} onOpen={(message) => void open(message)}
+      <ChatStream posts={posts} streamRef={log} manage={manage} onOpen={(message) => void open(message)}
         empty={!loaded ? <Spinner label="Loading conversations" />
           : needle ? <>Nothing here matches “{find.trim()}”.</>
           : <div className="chat-start">
@@ -734,8 +773,9 @@ function WatchChip({ agentId, watch, onStop }: { agentId: string; watch: FollowU
  * This is a thread — its id is the conversation id the agent keys its Pi session on —
  * so what is on screen is exactly what that session remembers.
  */
-function TopicView({ threadId, agent, agents, back, action }: {
+function TopicView({ threadId, agent, agents, back, action, manage }: {
   threadId: string; agent?: Agent; agents: Agent[]; back: () => void; action?: ReactNode;
+  manage?: (agentId: string) => void;
 }) {
   const [text, setText] = useState("");
   const [find, setFind] = useState("");
@@ -755,6 +795,7 @@ function TopicView({ threadId, agent, agents, back, action }: {
   )));
   mentions.useCaretRestore(text);
   const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
+  const roster = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
   const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
 
   // A direct conversation streams its reply as it is written: the event feed is the
@@ -808,19 +849,24 @@ function TopicView({ threadId, agent, agents, back, action }: {
   }
 
   const author = (message: Message) => message.author_type === "user" ? "You" : owner?.name ?? names[message.author_id] ?? message.author_id;
+  /** Who wrote this, when it was an agent — the card in the stream is about that agent. */
+  const wroteIt = (message: Message) =>
+    message.author_type === "user" ? undefined : roster[message.author_id] ?? owner;
   const needle = find.trim().toLowerCase();
   const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
   const posts: Post[] = [
     ...(state.parent && !needle ? [{
       id: state.parent.message_id,
       author: author(state.parent),
+      agent: wroteIt(state.parent),
       time: state.parent.created,
       message: state.parent,
       text: state.parent.text,
       body: <MessageBody message={state.parent} mentions={mentionNames} />,
     }] : []),
     ...visible.map((message) => ({
-      id: message.message_id, author: author(message), time: message.created, message, text: message.text,
+      id: message.message_id, author: author(message), agent: wroteIt(message),
+      time: message.created, message, text: message.text,
       body: <MessageBody message={message} mentions={mentionNames} />,
     })),
   ];
@@ -829,6 +875,7 @@ function TopicView({ threadId, agent, agents, back, action }: {
     posts.push({
       id: `${live.delivery_id}-live`,
       author: owner?.name ?? "Agent",
+      agent: owner,
       time: live.created,
       body: <div className="chat-text">{live.answer
         ? <Markdown text={live.answer} mentions={mentionNames} />
@@ -851,7 +898,7 @@ function TopicView({ threadId, agent, agents, back, action }: {
         : <>Room conversation <span className="dim">· mention @all or an agent by name to dispatch</span></>}
       actions={<><ChatSearch value={find} setValue={setFind} label="this conversation" />{action}</>} />
     <div className="chat-body">
-      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll}
+      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} manage={manage}
         empty={loaded ? <>Nothing here matches “{find.trim()}”.</> : <Spinner label="Loading conversation" />} />
       <JumpToLatest show={behind} onClick={toLatest} />
     </div>
@@ -930,6 +977,139 @@ function NewRoomDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (
         onKeyDown={(event) => { if (event.key === "Enter" && name.trim()) void create(); }} />
     </Field>
   </Modal>;
+}
+
+/**
+ * The agents page in miniature, floating beside the rail row it belongs to.
+ *
+ * The rail carries a name and a dot, which is all a list of conversations should carry.
+ * Everything else you might want before you speak to an agent — is it working, on what
+ * model, how full it is, when it was last seen — lives a page away, and a card that
+ * appears where the pointer already is saves that trip without adding a column.
+ *
+ * Positioned fixed and measured after mounting: the rail scrolls, so a card laid out
+ * inside it would be clipped by its own container.
+ */
+function AgentHoverCard({ agent, anchor, manage, hold, release }: {
+  agent: Agent; anchor: DOMRect; manage: () => void; hold: () => void; release: () => void;
+}) {
+  const card = useRef<HTMLDivElement | null>(null);
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  useLayoutEffect(() => {
+    const box = card.current?.getBoundingClientRect();
+    if (!box) return;
+    const gap = 8;
+    // Beside the row by preference, on its other side when there is no room there.
+    const right = anchor.right + gap;
+    const left = right + box.width > window.innerWidth - gap
+      ? Math.max(gap, anchor.left - box.width - gap)
+      : right;
+    const top = Math.max(gap, Math.min(anchor.top - 6, window.innerHeight - box.height - gap));
+    setPlace({ top, left });
+  }, [anchor, agent.agent_id]);
+
+  const telemetry = agent.telemetry ?? {};
+  const used = Number(telemetry.capacity_used ?? 0);
+  return <div
+    ref={card}
+    className="agent-hovercard"
+    role="dialog"
+    aria-label={`${agent.name} details`}
+    style={place ? { top: place.top, left: place.left } : { top: 0, left: 0, visibility: "hidden" }}
+    onMouseEnter={hold}
+    onMouseLeave={release}
+  >
+    <div className="row" style={{ flexWrap: "nowrap" }}>
+      <Avatar name={agent.name} />
+      <div className="row-name">
+        <b className="ellipsis">{agent.name}</b>
+        <Presence agent={agent} />
+      </div>
+    </div>
+    <div className="muted small ellipsis-2">{agent.description || "No description"}</div>
+    <dl className="hovercard-facts">
+      <dt>Model</dt><dd><ModelChip telemetry={telemetry} /></dd>
+      <dt>Sessions</dt><dd><div className="sessions">
+        <b>{used} / {agent.capacity}</b>
+        <span className="meter"><span style={{ width: `${Math.min(100, (used / Math.max(1, agent.capacity)) * 100)}%` }} /></span>
+      </div></dd>
+      <dt>Last seen</dt><dd className="muted" title={exactTime(agent.last_seen)}>{formatAgo(agent.last_seen)}</dd>
+    </dl>
+    <div className="usage-stack">
+      <UsageMeter compact label="CPU" percent={telemetry.cpu_percent} />
+      <UsageMeter compact label="MEM" used={telemetry.rss_bytes} total={telemetry.memory_total_bytes} />
+      <UsageMeter compact label="DISK" used={telemetry.disk_used_bytes} total={telemetry.disk_total_bytes} />
+    </div>
+    <button className="btn-secondary btn-sm" onClick={manage}><Icon name="sliders" /> Manage</button>
+  </div>;
+}
+
+/** How long the pointer rests before the card opens, and lingers before it closes. */
+const HOVERCARD_OPEN_MS = 350;
+const HOVERCARD_CLOSE_MS = 220;
+
+/**
+ * The hover card, wherever an agent is named.
+ *
+ * The card must be reachable, not just readable — the delay on the way out is what lets
+ * the pointer cross the gap and press Manage, and hovering the card itself holds it open.
+ *
+ * `trigger` is a bag of handlers rather than a wrapper element, and takes its anchor from
+ * whichever element the pointer entered. One agent is often written twice in the same
+ * block — an avatar and a name — and both should open the same card without either of
+ * them having to become a box of its own.
+ */
+function useAgentHover(agent?: Agent, manage?: (agentId: string) => void) {
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stop = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
+  useEffect(() => stop, []);
+  const show = (element: Element, delay: number) => {
+    const rect = element.getBoundingClientRect();
+    stop();
+    timer.current = setTimeout(() => setAnchor(rect), delay);
+  };
+  const hide = (delay: number) => { stop(); timer.current = setTimeout(() => setAnchor(null), delay); };
+  const dismiss = () => { stop(); setAnchor(null); };
+  const live = Boolean(agent && manage);
+  return {
+    dismiss,
+    /** Spread onto anything that names the agent. Empty when there is no card to show. */
+    trigger: live ? {
+      onMouseEnter: (event: React.MouseEvent) => show(event.currentTarget, HOVERCARD_OPEN_MS),
+      onMouseLeave: () => hide(HOVERCARD_CLOSE_MS),
+      onFocus: (event: React.FocusEvent) => show(event.currentTarget, 0),
+      onBlur: () => hide(HOVERCARD_CLOSE_MS),
+      onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Escape") dismiss(); },
+    } : {},
+    card: live && anchor ? <AgentHoverCard
+      agent={agent!}
+      anchor={anchor}
+      manage={() => { dismiss(); manage!(agent!.agent_id); }}
+      hold={stop}
+      release={() => hide(HOVERCARD_CLOSE_MS)}
+    /> : null,
+  };
+}
+
+/** A rail row for an agent, with its card on hover. */
+function AgentRailItem({ agent, active, unread, onChoose, manage }: {
+  agent: Agent; active: boolean; unread: number; onChoose: () => void; manage: (agentId: string) => void;
+}) {
+  const hover = useAgentHover(agent, manage);
+  const state = presenceOf(agent);
+  return <>
+    <button
+      className={`rail-item ${active ? "active" : ""}`}
+      onClick={() => { hover.dismiss(); onChoose(); }}
+      {...hover.trigger}
+    >
+      <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} title={`${agent.name} is ${state.label.toLowerCase()}`} />
+      <span className="label">{agent.name}</span>
+      <Unread count={unread} />
+    </button>
+    {hover.card}
+  </>;
 }
 
 /**
@@ -1031,14 +1211,14 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
         {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => choose({ kind: "room", id: item.room_id })}><span className="hash">#</span><span className="label">{item.name}</span><Unread count={unread(`room:${item.room_id}`)} /></button>)}
         {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}
         <div className="rail-heading"><span>Direct messages</span><span className="count">{shownAgents.length}</span></div>
-        {shownAgents.map((item) => {
-          const state = presenceOf(item);
-          return <button key={item.agent_id} className={`rail-item ${activeAgent?.agent_id === item.agent_id ? "active" : ""}`} onClick={() => choose({ kind: "agent", id: item.agent_id })}>
-            <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} title={`${item.name} is ${state.label.toLowerCase()}`} />
-            <span className="label">{item.name}</span>
-            <Unread count={unread(`agent:${item.agent_id}`)} />
-          </button>;
-        })}
+        {shownAgents.map((item) => <AgentRailItem
+          key={item.agent_id}
+          agent={item}
+          active={activeAgent?.agent_id === item.agent_id}
+          unread={unread(`agent:${item.agent_id}`)}
+          onChoose={() => choose({ kind: "agent", id: item.agent_id })}
+          manage={manage}
+        />)}
         {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
 
@@ -1049,6 +1229,7 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
             agent={activeAgent ?? undefined}
             agents={agents}
             back={() => setTopic("")}
+            manage={manage}
             action={activeAgent ? <button className="btn-secondary btn-sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button> : undefined}
           />
         : activeRoom || activeAgent

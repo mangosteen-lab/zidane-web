@@ -16,6 +16,7 @@ vi.mock("./lib/api", () => ({
 const AGENT = {
   agent_id: "a1", name: "jeff", agent_version: "1.0.0", description: "Dev agent",
   capacity: 2, status: "online", online: true, last_seen: 1_760_000_000, capabilities: {},
+  telemetry: { capacity_used: 1, llm: { provider: "anthropic", model: "claude-opus-4" } },
 };
 const TOPIC = {
   thread_id: "t1", agent_id: "a1", room_id: null, parent_message_id: "m1",
@@ -66,6 +67,16 @@ describe("Chat", () => {
   const click = async (node?: Element) => {
     await act(async () => { node?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await act(async () => { await Promise.resolve(); });
+  };
+  // React makes onMouseEnter/onMouseLeave out of delegated mouseover/mouseout, so that
+  // is what a test has to dispatch — a bare "mouseenter" never reaches a React handler.
+  const hover = async (node: Element) => {
+    await act(async () => { node.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+  };
+  const unhover = async (node: Element) => {
+    await act(async () => {
+      node.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+    });
   };
   const type = async (value: string) => {
     const box = host.querySelector("textarea")!;
@@ -146,6 +157,64 @@ describe("Chat", () => {
       box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["\\watch"]);
+  });
+
+  it("shows the agent's details on hover in the rail, and manages it from there", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const managed: string[] = [];
+      await mount({ open: { agentId: "a1" }, manage: (id: string) => { managed.push(id); } });
+      const row = [...host.querySelectorAll(".rail-item")].find((node) => node.textContent?.includes("jeff"))!;
+      // Nothing appears under a pointer that is only passing through.
+      await hover(row);
+      expect(host.querySelector(".agent-hovercard")).toBeNull();
+      await unhover(row);
+      await act(async () => { vi.advanceTimersByTime(600); });
+      expect(host.querySelector(".agent-hovercard")).toBeNull();
+
+      await hover(row);
+      await act(async () => { vi.advanceTimersByTime(400); });
+      const card = host.querySelector(".agent-hovercard")!;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain("Dev agent");
+      expect(card.textContent).toContain("claude-opus-4");
+      expect(card.textContent).toContain("1 / 2");
+
+      // Leaving the row does not snatch the card away before the pointer reaches it.
+      await unhover(row);
+      await hover(card);
+      await act(async () => { vi.advanceTimersByTime(400); });
+      expect(host.querySelector(".agent-hovercard")).not.toBeNull();
+
+      await click([...card.querySelectorAll("button")].find((node) => node.textContent?.includes("Manage")));
+      expect(managed).toEqual(["a1"]);
+      expect(host.querySelector(".agent-hovercard")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the same card from the agent's name inside a conversation", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const managed: string[] = [];
+      await mount({ open: { agentId: "a1", threadId: "t1" }, manage: (id: string) => { managed.push(id); } });
+      // The agent's own turn is hoverable; what the account wrote is not.
+      const names = [...host.querySelectorAll(".chat-author")];
+      expect(names.map((node) => node.textContent)).toEqual(["You", "jeff"]);
+      expect(names[0].className).not.toContain("chat-identity");
+
+      await hover(names[1]);
+      await act(async () => { vi.advanceTimersByTime(400); });
+      const card = host.querySelector(".agent-hovercard")!;
+      expect(card.textContent).toContain("Dev agent");
+      expect(card.textContent).toContain("claude-opus-4");
+
+      await click([...card.querySelectorAll("button")].find((node) => node.textContent?.includes("Manage")));
+      expect(managed).toEqual(["a1"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the two sigils apart: a dollar offers skills, never a built-in", async () => {

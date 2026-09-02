@@ -986,6 +986,26 @@ table { width: 100%; border-collapse: collapse; }
 }
 .rail-item:has(.unread):not(.active) .label { font-weight: 700; color: var(--text-strong); }
 
+/* The agents page in miniature, beside the rail row the pointer is resting on. Fixed
+   rather than absolute: the rail scrolls, and a card inside it would be clipped. */
+.agent-hovercard {
+  position: fixed; z-index: 60; width: 268px; display: grid; gap: var(--s3);
+  padding: var(--s3); border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface); box-shadow: var(--shadow-lg);
+  animation: hovercard-in 0.12s ease-out;
+}
+.agent-hovercard .row-name { gap: 4px; justify-items: start; }
+.agent-hovercard .usage-stack { min-width: 0; }
+.agent-hovercard .btn-secondary { justify-content: center; width: 100%; }
+.hovercard-facts {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px var(--s3);
+  align-items: center; margin: 0; font-size: var(--text-base);
+}
+.hovercard-facts dt { color: var(--muted); }
+.hovercard-facts dd { margin: 0; min-width: 0; }
+@keyframes hovercard-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .agent-hovercard { animation: none; } }
+
 .chat-main {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
   padding: 0; overflow: hidden; min-width: 0;
@@ -1042,6 +1062,12 @@ table { width: 100%; border-collapse: collapse; }
 .chat-msg:hover .chat-hover-time { opacity: 1; }
 .chat-meta { display: flex; align-items: baseline; gap: var(--s2); margin-bottom: 1px; }
 .chat-author { font-weight: 700; font-size: var(--text-md); color: var(--text-strong); }
+/* An agent's avatar or name, which is also the way into its card. The hint is small on
+   purpose: a transcript is for reading, and the card is a thing you go looking for. */
+.chat-identity { cursor: pointer; border-radius: var(--radius-sm); }
+.chat-identity:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+span.chat-author.chat-identity:hover { text-decoration: underline; text-underline-offset: 2px; }
+.chat-gutter .chat-identity:hover .avatar { box-shadow: 0 0 0 2px var(--accent-soft); }
 .chat-time { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 /* Prose stops at a readable measure; a log, a table or a code block is allowed the
    whole pane, because wrapping those is what makes them unreadable. */
