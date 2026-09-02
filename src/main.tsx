@@ -499,15 +499,29 @@ function useStream(path: string) {
   const [state, setState] = useState<{items: Message[]; pending: string[]; thread?: Thread; parent?: Message | null}>({ items: [], pending: [] });
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // What the last poll answered. A conversation is read four times a second and almost
+  // always says the same thing; re-rendering a transcript that has not changed re-parses
+  // every message's markdown, which is the most expensive thing the page does.
+  const last = useRef("");
   useEffect(() => {
     let live = true;
     const refresh = () => api.get<any>(path)
-      .then((result) => { if (live) { setState({ ...result, pending: result.pending ?? [] }); setLoaded(true); } })
+      .then((result) => {
+        if (!live) return;
+        setLoaded(true);
+        const seen = JSON.stringify(result);
+        if (seen === last.current) return;
+        last.current = seen;
+        setState({ ...result, pending: result.pending ?? [] });
+      })
       .catch((exception) => { if (live) setError(exception); });
-    setLoaded(false); setState({ items: [], pending: [] });
+    setLoaded(false); setState({ items: [], pending: [] }); last.current = "";
     refresh();
-    const timer = setInterval(refresh, 900);
-    return () => { live = false; clearInterval(timer); };
+    // A tab nobody is looking at polls nothing, and catches up when it comes forward.
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, 900);
+    const wake = () => { if (!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
   }, [path]);
   return { state, setState, loaded, error, setError };
 }
@@ -804,12 +818,27 @@ function TopicView({ threadId, agent, agents, back, action, manage }: {
   useEffect(() => {
     if (!owner) return;
     let live = true;
-    const refresh = () => api.get<{items: any[]}>(`/agents/${owner.agent_id}/events?limit=400`)
-      .then((result) => { if (live) setTurns(conversationFromEvents(result.items, threadId)); })
+    // Only this conversation's events: the feed holds every conversation the agent has
+    // had, and asking for the whole tail four times a second to read one reply is what
+    // made opening a busy agent slow.
+    const feed = `/agents/${owner.agent_id}/events?limit=200&conversation_id=${encodeURIComponent(threadId)}`;
+    let last = "";
+    const refresh = () => api.get<{items: any[]}>(feed)
+      .then((result) => {
+        if (!live) return;
+        const next = conversationFromEvents(result.items, threadId);
+        const seen = JSON.stringify(next);
+        if (seen === last) return;
+        last = seen;
+        setTurns(next);
+      })
       .catch(() => undefined);
     refresh();
-    const timer = setInterval(refresh, 900);
-    return () => { live = false; clearInterval(timer); };
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, 900);
+    // A tab coming back to the front should not wait out the interval it slept through.
+    const wake = () => { if (!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
   }, [owner?.agent_id, threadId]);
 
   // Re-read when the conversation moves: arming one, and the wake that ends it, both
@@ -1134,6 +1163,7 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
   const [seen, setSeen] = useState<Record<string, number>>(readSeen);
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
+  const polled = useRef({ rooms: "", agents: "", activity: "" });
   useEffect(() => {
     let live = true;
     const load = () => Promise.all([
@@ -1144,7 +1174,17 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
     ])
       .then(([roomResult, agentResult, activityResult]) => {
         if (!live) return;
-        setRooms(roomResult.items); setAgents(agentResult.items); setActivity(activityResult);
+        // The roster is the whole page's input: a new array on every poll re-renders the
+        // conversation beside it, transcript and all, for nothing.
+        const fresh = {
+          rooms: JSON.stringify(roomResult.items),
+          agents: JSON.stringify(agentResult.items),
+          activity: JSON.stringify(activityResult),
+        };
+        if (fresh.rooms !== polled.current.rooms) setRooms(roomResult.items);
+        if (fresh.agents !== polled.current.agents) setAgents(agentResult.items);
+        if (fresh.activity !== polled.current.activity) setActivity(activityResult);
+        polled.current = fresh;
         setError(null);
         setTarget((current) => {
           if (current) return current;
@@ -1155,8 +1195,11 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
       .catch((exception) => { if (live) setError(exception); });
     load();
     // Slow poll: the roster, its presence dots, and how much each conversation has moved.
-    const timer = setInterval(load, 5_000);
-    return () => { live = false; clearInterval(timer); };
+    // A hidden tab polls nothing and catches up when it is looked at again.
+    const timer = setInterval(() => { if (!document.hidden) load(); }, 5_000);
+    const wake = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
   }, []);
 
   // What each conversation has had said in it, and what was read.
@@ -1858,11 +1901,23 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
   // An action that failed is not a page that failed to load, and should not claim to be.
   const [actionError, setActionError] = useState<unknown>(null);
   const toast = useToast();
+  const seen = useRef("");
   const load = () => api.get<{items: Agent[]}>("/agents")
-    .then((result) => { setAgents(result.items); setError(null); })
+    .then((result) => {
+      const fresh = JSON.stringify(result.items);
+      // Nothing moved: leave the table alone rather than rebuilding every row.
+      if (fresh !== seen.current) { seen.current = fresh; setAgents(result.items); }
+      setError(null);
+    })
     .catch(setError)
     .finally(() => setLoaded(true));
-  useEffect(() => { void load(); const timer = setInterval(load, 4000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, 4000);
+    const wake = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
+  }, []);
 
   /**
    * Push the account's resources at one agent or at all of them.

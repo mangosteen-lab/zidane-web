@@ -63,15 +63,26 @@ export function AccountSchedule({ manage, resume }: {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
+  // The roster is what decides which cards exist and which of them poll: a new array on
+  // every tick would remount that decision, and every card's relay with it.
+  const seen = useRef("");
   const load = useCallback(async () => {
     try {
-      setAgents((await api.get<{ items: FleetAgent[] }>("/agents")).items);
+      const items = (await api.get<{ items: FleetAgent[] }>("/agents")).items;
+      const fresh = JSON.stringify(items);
+      if (fresh !== seen.current) { seen.current = fresh; setAgents(items); }
       setError(null);
     } catch (exception) { setError(exception); }
     finally { setLoaded(true); }
   }, []);
   // Presence decides which cards are live; the task lists poll themselves.
-  useEffect(() => { void load(); const timer = setInterval(load, 10_000); return () => clearInterval(timer); }, [load]);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, 10_000);
+    const wake = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
+  }, [load]);
 
   // One stable callback per agent, and an update that keeps the previous object when
   // nothing moved — a fresh identity on every poll would re-render the whole page.

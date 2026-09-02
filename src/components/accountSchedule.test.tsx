@@ -77,6 +77,20 @@ describe("AccountSchedule", () => {
     expect([...cards[0].querySelectorAll("button")].some((node) => node.textContent?.trim() === "New task")).toBe(true);
   });
 
+  it("reads an agent's skills only when a task form asks for them", async () => {
+    await mount();
+    // Mounting a fleet of cards must not fire one relay per agent to fill a picker
+    // nobody has opened.
+    const calls = () => vi.mocked(api.get).mock.calls.map(([path]) => path as string);
+    expect(calls().filter((path) => path.endsWith("/skills"))).toEqual([]);
+
+    const card = host.querySelectorAll(".fleet-schedule-card")[0];
+    const open = [...card.querySelectorAll("button")].find((node) => node.textContent?.trim() === "New task")!;
+    await act(async () => { open.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(calls().filter((path) => path.endsWith("/skills"))).toEqual(["/agents/alpha/skills"]);
+  });
+
   it("summarises each agent and the fleet without polling the relay twice", async () => {
     await mount();
     const cards = host.querySelectorAll(".fleet-schedule-card");

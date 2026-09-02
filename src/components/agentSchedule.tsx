@@ -66,12 +66,26 @@ function LiveOutput({ agentId, task }: { agentId: string; task: CronTask }) {
   const tail = useRef<HTMLPreElement | null>(null);
   useEffect(() => {
     let cancelled = false;
-    const poll = () => api.get<Progress>(`/agents/${agentId}/crontab/${task.id}/progress`)
-      .then((result) => { if (!cancelled) setProgress(result); })
-      .catch(() => undefined);
+    let busy = false;
+    let seen = "";
+    const poll = () => {
+      if (busy) return;
+      busy = true;
+      return api.get<Progress>(`/agents/${agentId}/crontab/${task.id}/progress`)
+        .then((result) => {
+          if (cancelled) return;
+          // Output arrives in dribs; a tail that has not moved should not re-render.
+          const fresh = JSON.stringify(result);
+          if (fresh !== seen) { seen = fresh; setProgress(result); }
+        })
+        .catch(() => undefined)
+        .finally(() => { busy = false; });
+    };
     void poll();
-    const timer = setInterval(poll, 1_500);
-    return () => { cancelled = true; clearInterval(timer); };
+    const timer = setInterval(() => { if (!document.hidden) void poll(); }, 1_500);
+    const wake = () => { if (!document.hidden) void poll(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
   }, [agentId, task.id]);
   // Follow the output the way a log viewer does.
   useEffect(() => { if (tail.current) tail.current.scrollTop = tail.current.scrollHeight; }, [progress?.output]);
@@ -160,8 +174,8 @@ const PRESETS: [string, string][] = [
  * lifted out of it — scrolling a long list to find what you selected is the thing that
  * makes a multi-select tedious.
  */
-function SkillPicker({ skills, selected, onChange }: {
-  skills: string[]; selected: string[]; onChange: (skills: string[]) => void;
+function SkillPicker({ skills, selected, onChange, loading }: {
+  skills: string[]; selected: string[]; onChange: (skills: string[]) => void; loading?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const matches = useMemo(() => filterSkills(skills, query), [skills, query]);
@@ -170,7 +184,11 @@ function SkillPicker({ skills, selected, onChange }: {
   );
 
   if (!skills.length) {
-    return <div className="skill-picker"><div className="empty small">This agent has no skills installed. The task will run with all of them.</div></div>;
+    // The list is read from the agent when the form opens, so "none" and "not yet" are
+    // different answers and only one of them is true on arrival.
+    return <div className="skill-picker"><div className="empty small">{loading
+      ? "Reading this agent's installed skills…"
+      : "This agent has no skills installed. The task will run with all of them."}</div></div>;
   }
   return <div className="skill-picker">
     <div className="spread">
@@ -196,8 +214,8 @@ function SkillPicker({ skills, selected, onChange }: {
   </div>;
 }
 
-function TaskForm({ draft, setDraft, skills, onSave, onCancel, saving, editing }: {
-  draft: Draft; setDraft: (draft: Draft) => void; skills: string[];
+function TaskForm({ draft, setDraft, skills, loadingSkills, onSave, onCancel, saving, editing }: {
+  draft: Draft; setDraft: (draft: Draft) => void; skills: string[]; loadingSkills?: boolean;
   onSave: () => void; onCancel: () => void; saving: boolean; editing: boolean;
 }) {
   const description = useMemo(() => describeCron(draft.schedule), [draft.schedule]);
@@ -235,7 +253,7 @@ function TaskForm({ draft, setDraft, skills, onSave, onCancel, saving, editing }
           <input className="mono" value={draft.schedule} onChange={(event) => setDraft({ ...draft, schedule: event.target.value })} placeholder="0 2 * * *" spellCheck={false} aria-label="Cron expression" />
         </Field>
         <Field label="Skills">
-          <SkillPicker skills={skills} selected={draft.skills} onChange={(chosen) => setDraft({ ...draft, skills: chosen })} />
+          <SkillPicker skills={skills} loading={loadingSkills} selected={draft.skills} onChange={(chosen) => setDraft({ ...draft, skills: chosen })} />
         </Field>
         <Field
           label="Active window"
@@ -287,21 +305,33 @@ export function AgentSchedule({ agent, heading, onSummary, resume }: {
   const confirm = useConfirm(setError);
   const supported = scheduleSupported(agent);
 
+  // Every read here is an RPC to the agent, not a server query: one at a time, and only
+  // when there is somebody to see the answer.
+  const inFlight = useRef(false);
+  const seen = useRef("");
   async function load() {
-    if (!agent.online || !supported) return;
+    if (!agent.online || !supported || inFlight.current) return;
+    inFlight.current = true;
     try {
-      setTasks((await api.get<{ items: CronTask[] }>(`/agents/${agent.agent_id}/crontab`)).items);
+      const items = (await api.get<{ items: CronTask[] }>(`/agents/${agent.agent_id}/crontab`)).items;
+      // A busy agent can take seconds to answer; an unchanged answer should not redraw
+      // the card, nor the page of cards around it.
+      const fresh = JSON.stringify(items);
+      if (fresh !== seen.current) { seen.current = fresh; setTasks(items); }
       setError(null);
     } catch (exception) { setError(exception); }
+    finally { inFlight.current = false; }
   }
   // A running task writes its outcome to history rather than replying, so the list polls.
-  // The installed skills are read once: every poll here is an RPC to the agent itself.
   const live = tasks.some((task) => task.running || task.waiting);
   useEffect(() => {
+    seen.current = "";
     void load();
     // A run in flight is worth watching closely; an idle schedule is not.
-    const timer = setInterval(load, live ? 2_000 : 5_000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, live ? 2_000 : 5_000);
+    const wake = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
   }, [agent.agent_id, agent.online, supported, live]);
   // A caller listing several agents wants the counts in its own header; it reads them
   // from here rather than polling the same relay a second time.
@@ -313,12 +343,22 @@ export function AgentSchedule({ agent, heading, onSummary, resume }: {
       failing: tasks.filter((task) => task.last_failure && !task.last_success).length,
     });
   }, [tasks, onSummary]);
+  // Read when the editor opens, not when the panel mounts: the skill list is another RPC
+  // to the agent, and a page listing a fleet would fire one per agent to fill a picker
+  // nobody has asked for yet. Once per agent per visit is enough — installing a skill is
+  // not something that happens while a task form is open.
+  const skillsFor = useRef("");
+  const [loadingSkills, setLoadingSkills] = useState(false);
   useEffect(() => {
-    if (!agent.online || !supported) return;
+    if (!editing || !agent.online || !supported) return;
+    if (skillsFor.current === agent.agent_id) return;
+    skillsFor.current = agent.agent_id;
+    setLoadingSkills(true);
     void api.get<{ items: { name: string }[] }>(`/agents/${agent.agent_id}/skills`)
       .then((result) => setSkills(result.items.map((item) => item.name)))
-      .catch(() => setSkills([]));
-  }, [agent.agent_id, agent.online, supported]);
+      .catch(() => { skillsFor.current = ""; setSkills([]); })
+      .finally(() => setLoadingSkills(false));
+  }, [editing, agent.agent_id, agent.online, supported]);
 
   async function save() {
     setBusy(true);
@@ -391,9 +431,9 @@ export function AgentSchedule({ agent, heading, onSummary, resume }: {
       </button>
     </div>
     <ErrorNotice error={error} retry={() => void load()} />
-    {editing === "new" && <TaskForm draft={draft} setDraft={setDraft} skills={skills} saving={busy} editing={false} onSave={save} onCancel={() => setEditing(null)} />}
+    {editing === "new" && <TaskForm draft={draft} setDraft={setDraft} skills={skills} loadingSkills={loadingSkills} saving={busy} editing={false} onSave={save} onCancel={() => setEditing(null)} />}
     <div className="cron-list">{tasks.map((task) => editing === task.id
-      ? <TaskForm key={task.id} draft={draft} setDraft={setDraft} skills={skills} saving={busy} editing onSave={save} onCancel={() => setEditing(null)} />
+      ? <TaskForm key={task.id} draft={draft} setDraft={setDraft} skills={skills} loadingSkills={loadingSkills} saving={busy} editing onSave={save} onCancel={() => setEditing(null)} />
       : <div className={`cron-task${task.running || task.waiting ? " live" : ""}${task.enabled ? "" : " paused"}`} key={task.id}>
         <div className="cron-task-head">
           <div className="cron-title">
