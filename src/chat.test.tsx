@@ -8,6 +8,7 @@ import { Chat } from "./main";
 vi.mock("./lib/api", () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
   download: vi.fn(),
+  blobUrl: vi.fn(async () => "blob:icon"),
   isAuthenticated: () => true,
   login: vi.fn(), logout: vi.fn(), signup: vi.fn(),
   ApiError: class ApiError extends Error {},

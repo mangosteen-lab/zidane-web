@@ -948,6 +948,27 @@ table { width: 100%; border-collapse: collapse; }
 .avatar.tone-3 { background: #be123c; }
 .avatar.tone-4 { background: #1d4ed8; }
 .avatar.tone-5 { background: #4d7c0f; }
+/* An agent that has been given a face wears it instead of its initials: a picture fills
+   the same square, an emoji sits on a neutral ground so it reads at any size. */
+.avatar-image { object-fit: cover; background: var(--surface-2); }
+.avatar-emoji {
+  background: var(--surface-2); border: 1px solid var(--border); color: inherit;
+  font-size: 13px; line-height: 1;
+}
+.avatar-xs.avatar-emoji { font-size: 11px; }
+.avatar-sm.avatar-emoji { font-size: 13px; }
+.avatar-lg.avatar-emoji { font-size: 22px; }
+.titled-avatar { display: inline-flex; align-items: center; gap: var(--s3); }
+
+/* Choosing that face: what it is now, and the two ways to change it. */
+.icon-field { display: flex; align-items: flex-start; gap: var(--s3); }
+.icon-field .avatar-lg { width: 56px; height: 56px; font-size: var(--text-lg); flex: none; }
+.icon-field .avatar-lg.avatar-emoji { font-size: 30px; }
+.icon-field-main { display: grid; gap: 6px; min-width: 0; }
+.icon-field-main .row { margin-top: 2px; }
+.icon-picker { position: relative; }
+.icon-picker .emoji-picker { position: static; width: min(340px, 100%); }
+.hidden-input { display: none; }
 
 .chat-shell {
   display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: var(--s4);
@@ -973,6 +994,11 @@ table { width: 100%; border-collapse: collapse; }
 .rail-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .rail-item .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-item .hash { flex: none; color: var(--muted); font-weight: 600; }
+.rail-avatar { position: relative; flex: none; display: inline-flex; }
+.rail-avatar .dot {
+  position: absolute; right: -3px; bottom: -3px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
 .rail-item.active .hash { color: inherit; }
 .rail-empty { padding: 3px 6px 6px; font-size: var(--text-base); color: var(--muted); }
 

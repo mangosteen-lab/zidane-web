@@ -2,12 +2,13 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./lib/api";
+import { api, blobUrl } from "./lib/api";
 import { Fleet } from "./main";
 
 vi.mock("./lib/api", () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
   download: vi.fn(),
+  blobUrl: vi.fn(async () => "blob:icon"),
   isAuthenticated: () => true,
   login: vi.fn(), logout: vi.fn(), signup: vi.fn(),
   ApiError: class ApiError extends Error {},
@@ -99,6 +100,34 @@ describe("Fleet", () => {
     // The one that worked is not reported as a failure, and the one that failed is named.
     expect(host.textContent).toContain("cem: agent is not connected");
     expect(host.textContent).not.toContain("jeff:");
+  });
+
+  it("wears the face an agent has been given, and reads a picture once", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") {
+        return { items: [
+          agent("jeff", { icon: { kind: "emoji", emoji: "🦊" } }),
+          agent("cem", { icon: { kind: "image", media_type: "image/webp", version: "v1" } }),
+          agent("plain"),
+        ] };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    await mount();
+    const rows = [...host.querySelectorAll("tbody tr")];
+    // An emoji travels with the listing and is drawn straight away.
+    expect(rows[0].querySelector(".avatar-emoji")?.textContent).toBe("🦊");
+    // A picture is fetched once, by version, and drawn as an image rather than initials.
+    expect(vi.mocked(blobUrl).mock.calls).toEqual([["/agents/cem/icon"]]);
+    expect(rows[1].querySelector("img.avatar-image")?.getAttribute("src")).toBe("blob:icon");
+    // An agent with no icon still has its initials.
+    expect(rows[2].querySelector(".avatar")?.textContent).toBe("PL");
+    expect(rows[2].querySelector("img")).toBeNull();
+
+    // The four-second poll re-reads the roster; the picture is not re-read with it.
+    await act(async () => { vi.mocked(api.get).mockClear(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(vi.mocked(blobUrl).mock.calls.length).toBe(1);
   });
 
   it("does not blame the page when one agent's sync fails", async () => {

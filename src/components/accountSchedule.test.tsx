@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountSchedule, orderScheduleAgents } from "./accountSchedule";
 import { api } from "../lib/api";
 
-vi.mock("../lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() } }));
+vi.mock("../lib/api", () => ({
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
+  blobUrl: vi.fn(async () => "blob:icon"),
+}));
 
 const agent = (name: string, online: boolean, version: number) => ({
   agent_id: name, name, online, capabilities: { agent_storage: { version } },

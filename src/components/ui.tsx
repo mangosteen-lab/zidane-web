@@ -248,11 +248,24 @@ export function Outcome({ state, children }: { state: "ok" | "bad" | "none"; chi
  * Initials on a tone chosen from the name, so the same agent is the same colour on
  * every screen and between sessions. Deterministic on purpose — an avatar that changes
  * colour when the page re-renders is worse than no avatar.
+ *
+ * `icon` is what an agent has been given instead: an emoji, or a picture already
+ * resolved to a URL. Resolving one is the caller's job — this module is the design
+ * system, and nothing in it should reach for the API client.
  */
-export function Avatar({ name, size = "md" }: { name: string; size?: "xs" | "sm" | "md" | "lg" }) {
+export function Avatar({ name, size = "md", icon }: {
+  name: string; size?: "xs" | "sm" | "md" | "lg";
+  icon?: { emoji?: string; src?: string } | null;
+}) {
   const broadcast = name === "all";
   const you = name === "You";
   const tone = broadcast ? "all" : you ? "you" : `tone-${avatarTone(name)}`;
+  if (icon?.src) {
+    return <img className={`avatar avatar-${size} avatar-image`} src={icon.src} alt="" aria-hidden="true" />;
+  }
+  if (icon?.emoji) {
+    return <span className={`avatar avatar-${size} avatar-emoji`} aria-hidden="true">{icon.emoji}</span>;
+  }
   return <span className={`avatar avatar-${size} ${tone}`} aria-hidden="true">
     {broadcast ? "@" : initials(name)}
   </span>;

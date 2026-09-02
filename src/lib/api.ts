@@ -154,6 +154,18 @@ export const api = {
   del: <T,>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
+/**
+ * Fetch a binary body as an object URL, with the bearer token a plain `<img src>` cannot
+ * send. The caller owns the URL and must revoke it when it is finished with it.
+ */
+export async function blobUrl(path: string): Promise<string> {
+  const send = () => fetch(BASE + path, { headers: authHeaders() });
+  let response = await send();
+  if (response.status === 401 && refreshToken && await refreshOnce()) response = await send();
+  if (!response.ok) throw await parseError(response);
+  return URL.createObjectURL(await response.blob());
+}
+
 export async function download(path: string, filename: string): Promise<void> {
   const url = path.startsWith("/api") ? path : BASE + path;
   const send = () => fetch(url, { headers: authHeaders() });

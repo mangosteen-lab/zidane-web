@@ -2,10 +2,11 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { AgentSchedule, AgentTarget, ScheduleSummary, scheduleSupported } from "./agentSchedule";
 import { api } from "../lib/api";
 import { Icon } from "./icons";
-import { Avatar, Card, EmptyState, ErrorNotice, Metric, PageHeader, StatusBadge } from "./ui";
+import { Card, EmptyState, ErrorNotice, Metric, PageHeader, StatusBadge } from "./ui";
+import { AgentAvatar, AgentIcon } from "../lib/agentIcon";
 import { plural } from "../lib/format";
 
-type FleetAgent = AgentTarget & { description?: string; agent_version?: string };
+type FleetAgent = AgentTarget & { description?: string; agent_version?: string; icon?: AgentIcon | null };
 
 /**
  * Agents that can be worked on first.
@@ -146,7 +147,7 @@ export function AccountSchedule({ manage, resume }: {
           title={reason ? undefined : expanded ? "Collapse this agent" : "Expand this agent"}
         >
           <Icon name="chevron" className="chevron" />
-          <Avatar name={agent.name} size="sm" />
+          <AgentAvatar agent={agent} size="sm" />
           <b>{agent.name}</b>
         </button>
         <StatusBadge tone={agent.online ? "ok" : "neutral"} label={agent.online ? "Online" : "Offline"} />

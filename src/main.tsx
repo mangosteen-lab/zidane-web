@@ -13,6 +13,7 @@ import {
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
+import { AgentAvatar, AgentIcon } from "./lib/agentIcon";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
   BUILT_IN_COMMANDS, ChatActivity, clockTime, CommandSigil, commandKey, commandToken,
@@ -32,6 +33,7 @@ type Agent = {
   agent_id: string; name: string; agent_version: string; description: string;
   capacity: number; status: string; online: boolean; working?: boolean; last_seen: number;
   capabilities: Record<string, unknown>; telemetry?: Record<string, any>;
+  icon?: AgentIcon | null;
 };
 type SecretValue = { key: string; configured: boolean };
 type ConfigMap = Scope & {
@@ -243,7 +245,9 @@ function ChatPost({ post, grouped, onOpen, manage }: {
     <div className="chat-gutter">
       {grouped
         ? <span className="chat-hover-time">{clockTime(post.time)}</span>
-        : <span className={named ? "chat-identity" : undefined} {...hover.trigger}><Avatar name={post.author} /></span>}
+        : <span className={named ? "chat-identity" : undefined} {...hover.trigger}>
+            {post.agent ? <AgentAvatar agent={post.agent} /> : <Avatar name={post.author} />}
+          </span>}
     </div>
     <div>
       {!grouped && <div className="chat-meta">
@@ -365,14 +369,17 @@ function useMentions(agents: Agent[]) {
 
   function menu(text: string, setText: (next: string) => void) {
     if (!mention || !matches.length) return null;
-    return <ul className="mention-menu">{matches.map((name, index) => <li key={name}>
-      {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
-      <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name, text, setText); }}>
-        <Avatar name={name} size="sm" />
-        <span className="name">@{name}</span>
-        <span className="hint">{name === "all" ? "every agent" : agents.find((agent) => agent.name === name)?.online ? "online" : "offline"}</span>
-      </button>
-    </li>)}</ul>;
+    return <ul className="mention-menu">{matches.map((name, index) => {
+      const named = agents.find((agent) => agent.name === name);
+      return <li key={name}>
+        {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
+        <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name, text, setText); }}>
+          {named ? <AgentAvatar agent={named} size="sm" /> : <Avatar name={name} size="sm" />}
+          <span className="name">@{name}</span>
+          <span className="hint">{name === "all" ? "every agent" : named?.online ? "online" : "offline"}</span>
+        </button>
+      </li>;
+    })}</ul>;
   }
 
   /** Put the caret back after a completion rewrote the text around it. */
@@ -710,7 +717,7 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
   const header = agent
     ? <ChatHeader
         title={agent.name}
-        avatar={<Avatar name={agent.name} />}
+        avatar={<AgentAvatar agent={agent} />}
         badge={<Presence agent={agent} />}
         topic={<>{agent.description || "Direct message"} <span className="dim">· every message starts a conversation of its own</span></>}
         actions={<>
@@ -729,7 +736,7 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
         empty={!loaded ? <Spinner label="Loading conversations" />
           : needle ? <>Nothing here matches “{find.trim()}”.</>
           : <div className="chat-start">
-            {agent ? <Avatar name={agent.name} size="lg" /> : null}
+            {agent ? <AgentAvatar agent={agent} size="lg" /> : null}
             <b>{agent ? agent.name : "No conversations yet"}</b>
             <span className="muted small">
               {agent?.description || (scope.kind === "room" ? "Mention @all or an agent by name to put it to work." : "")}
@@ -1049,7 +1056,7 @@ function AgentHoverCard({ agent, anchor, manage, hold, release }: {
     onMouseLeave={release}
   >
     <div className="row" style={{ flexWrap: "nowrap" }}>
-      <Avatar name={agent.name} />
+      <AgentAvatar agent={agent} />
       <div className="row-name">
         <b className="ellipsis">{agent.name}</b>
         <Presence agent={agent} />
@@ -1133,7 +1140,12 @@ function AgentRailItem({ agent, active, unread, onChoose, manage }: {
       onClick={() => { hover.dismiss(); onChoose(); }}
       {...hover.trigger}
     >
-      <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} title={`${agent.name} is ${state.label.toLowerCase()}`} />
+      {/* The face, with presence on its corner: two facts about one agent, in the space
+          the dot used to have on its own. */}
+      <span className="rail-avatar" title={`${agent.name} is ${state.label.toLowerCase()}`}>
+        <AgentAvatar agent={agent} size="xs" />
+        <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} />
+      </span>
       <span className="label">{agent.name}</span>
       <Unread count={unread} />
     </button>
@@ -1474,6 +1486,118 @@ function AgentMonitor({ agent }: { agent: Agent }) {
   </div>;
 }
 
+/** How big a picture is kept, and what it is kept as. A face at 20px needs no more. */
+const ICON_PIXELS = 128;
+
+/**
+ * Cut an uploaded picture down to a small square before it ever leaves the browser.
+ *
+ * A phone photo is several megabytes of a thing that will be drawn at twenty pixels.
+ * Squaring it here means the server stores a face rather than a photograph, and the
+ * centre crop is what a portrait wants anyway.
+ */
+function squareIcon(file: File): Promise<{ media_type: string; data: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new globalThis.Error("That file could not be read."));
+    reader.onload = () => {
+      const image = new Image();
+      image.onerror = () => reject(new globalThis.Error("That file is not an image this browser can read."));
+      image.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = ICON_PIXELS;
+        const context = canvas.getContext("2d");
+        if (!context) { reject(new globalThis.Error("This browser cannot resize the image.")); return; }
+        const side = Math.min(image.width, image.height);
+        context.drawImage(
+          image,
+          (image.width - side) / 2, (image.height - side) / 2, side, side,
+          0, 0, ICON_PIXELS, ICON_PIXELS,
+        );
+        // WebP where it is supported, PNG where it is not: the data URL says which.
+        const encoded = canvas.toDataURL("image/webp", 0.9);
+        const url = encoded.startsWith("data:image/webp") ? encoded : canvas.toDataURL("image/png");
+        const [meta, data] = url.split(",");
+        resolve({ media_type: meta.slice(5, meta.indexOf(";")), data });
+      };
+      image.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * An agent's face: an emoji, or a picture.
+ *
+ * Saved on its own rather than with the rest of the profile — it is a choice made by
+ * clicking a picture, and a Save button between the choice and the result would only be
+ * in the way. It is a control-plane record: the agent is never told, because how it is
+ * drawn is no business of the thing being drawn.
+ */
+function AgentIconField({ agent, updated }: { agent: Agent; updated: (agent: Agent) => void }) {
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const file = useRef<HTMLInputElement | null>(null);
+  const toast = useToast();
+
+  async function apply(work: () => Promise<Agent>, said: string) {
+    setBusy(true);
+    try {
+      setError(null);
+      updated(await work());
+      toast(said);
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); setPicking(false); }
+  }
+
+  const setEmoji = (emoji: string) =>
+    void apply(() => api.put<Agent>(`/agents/${agent.agent_id}/icon`, { kind: "emoji", emoji }), "Icon set");
+
+  async function upload(chosen: File | undefined) {
+    if (!chosen) return;
+    if (file.current) file.current.value = "";
+    setBusy(true);
+    try {
+      setError(null);
+      const square = await squareIcon(chosen);
+      updated(await api.put<Agent>(`/agents/${agent.agent_id}/icon`, { kind: "image", ...square }));
+      toast("Icon uploaded");
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="icon-field">
+    <AgentAvatar agent={agent} size="lg" />
+    <div className="icon-field-main">
+      <b>Icon</b>
+      <span className="muted small">An emoji or a picture, shown wherever {agent.name} is listed. A picture is squared off and kept at {ICON_PIXELS}px.</span>
+      <ErrorNotice error={error} />
+      <div className="row">
+        <button className="btn-secondary btn-sm" onClick={() => setPicking((open) => !open)} disabled={busy}>
+          <Icon name="smiley" /> {picking ? "Close" : "Emoji"}
+        </button>
+        <button className="btn-secondary btn-sm" onClick={() => file.current?.click()} disabled={busy}>
+          <Icon name="upload" /> Upload
+        </button>
+        {agent.icon && <button
+          className="btn-ghost btn-sm"
+          disabled={busy}
+          onClick={() => void apply(() => api.del<Agent>(`/agents/${agent.agent_id}/icon`), "Icon removed")}
+        >Remove</button>}
+      </div>
+      {picking && <div className="icon-picker"><EmojiPicker onPick={setEmoji} onClose={() => setPicking(false)} /></div>}
+      <input
+        ref={file}
+        type="file"
+        className="hidden-input"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={(event) => void upload(event.target.files?.[0])}
+      />
+    </div>
+  </div>;
+}
+
 function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agent) => void }) {
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description);
@@ -1513,6 +1637,7 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
       actions={<button className="btn-primary" onClick={save} disabled={busy || !changed || !name.trim() || capacity < 1}>{busy ? "Saving…" : "Save changes"}</button>}
     />
     <ErrorNotice error={error} />
+    <AgentIconField agent={agent} updated={updated} />
     <div className="agent-form">
       <Field label="Name"><input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></Field>
       <Field label="Parallel session capacity" help="How many conversations it runs at once.">
@@ -1865,7 +1990,7 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
 
   return <section className="page">
     <PageHeader
-      title={agent.name}
+      title={<span className="titled-avatar"><AgentAvatar agent={agent} size="lg" />{agent.name}</span>}
       back={{ label: "Agents", onClick: () => navigate("fleet") }}
       meta={<><Presence agent={agent} /><CopyableId value={agent.agent_id} label="agent ID" /></>}
       description={agent.description || "No description yet — add one in Profile so the rest of the account knows what it is for."}
@@ -2008,7 +2133,7 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
               return <tr key={agent.agent_id}>
                 <td>
                   <div className="row" style={{ flexWrap: "nowrap" }}>
-                    <Avatar name={agent.name} size="sm" />
+                    <AgentAvatar agent={agent} size="sm" />
                     <div className="row-name">
                       <button className="name-link" onClick={() => manage(agent.agent_id)} title={`Open ${agent.name}`}>{agent.name}</button>
                       <div className="muted small ellipsis-2">{agent.description || "No description"}</div>
