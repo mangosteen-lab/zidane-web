@@ -85,18 +85,35 @@ type AgentKey = { key_id: string; name: string; prefix: string; created_at: numb
 /**
  * How an agent's presence reads, everywhere it is shown.
  *
- * Offline is grey rather than red: an agent that is not connected has not failed, and a
- * page of red pills teaches people to ignore red. Working is the only animated state,
- * because it is the only one that changes while you watch it.
+ * Three states, deliberately unequal. Working is the loud one — teal, the accent this
+ * console reserves for what is live, with the label spelled `Working…` and a ring
+ * pulsing off the dot — because it is the only state that is *happening* rather than
+ * merely being the case, and the question a person actually arrives with is which agent
+ * is executing right now. Online is the quiet green that says nothing is wrong; offline
+ * is grey rather than red, since an agent that is not connected has not failed, and a
+ * page of red pills teaches people to ignore red.
+ *
+ * The word is always drawn beside the colour: `Working…` is what carries the state to
+ * a screen reader and to anyone who does not see teal as teal.
  */
 function presenceOf(agent: { online: boolean; working?: boolean }): { tone: Tone; label: string; pulse?: boolean } {
-  if (agent.working) return { tone: "info", label: "Working", pulse: true };
+  if (agent.working) return { tone: "accent", label: "Working…", pulse: true };
   return agent.online ? { tone: "ok", label: "Online" } : { tone: "neutral", label: "Offline" };
 }
 
+/**
+ * The one status component. The rail, the chat header, the hover card, the agent page
+ * and the fleet table all render this, so a state cannot come to mean two things in two
+ * places — and making working louder was one edit rather than five.
+ */
 function Presence({ agent }: { agent: { online: boolean; working?: boolean } }) {
   const state = presenceOf(agent);
-  return <StatusBadge tone={state.tone} label={state.label} pulse={state.pulse} />;
+  return <StatusBadge
+    tone={state.tone}
+    label={state.label}
+    pulse={state.pulse}
+    className={agent.working ? "status-working" : undefined}
+  />;
 }
 
 type Usage = { label: string; used?: number; total?: number; percent?: number };
@@ -947,6 +964,9 @@ function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
         ? <span className="thread-mark" aria-hidden="true"><Icon name="thread" /></span>
         : <IconButton icon="back" label="All conversations" onClick={back} />}
       badge={<>
+        {/* Only while it is working: a conversation waiting on a reply should say that
+            the agent is busy, and an "Online" pill on every header would say nothing. */}
+        {owner?.working && <Presence agent={owner} />}
         {state.thread?.status === "compacted" && <Badge tone="warn" title="The agent summarised this one; the next reply revives it from that summary">Archived</Badge>}
         {watch && owner && <WatchChip agentId={owner.agent_id} watch={watch} onStop={() => setWatch(null)} />}
       </>}
@@ -1167,11 +1187,14 @@ function AgentRailItem({ agent, active, unread, onChoose, manage }: {
     >
       {/* The face, with presence on its corner: two facts about one agent, in the space
           the dot used to have on its own. */}
-      <span className="rail-avatar" title={`${agent.name} is ${state.label.toLowerCase()}`}>
+      <span className="rail-avatar">
         <AgentAvatar agent={agent} size="xs" />
-        <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} />
+        <span className={`dot tone-${state.tone}${state.pulse ? " pulsing" : ""}`} aria-hidden="true" />
       </span>
       <span className="label">{agent.name}</span>
+      {/* Said, not implied: a dot on an avatar is a hint, and a hint that only resolves
+          on hover is no use to somebody scanning the list for the agent that is busy. */}
+      {agent.working && <span className="rail-working">Working…</span>}
       <Unread count={unread} />
     </button>
     {hover.card}

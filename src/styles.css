@@ -415,21 +415,33 @@ textarea.prose { font-family: var(--sans); font-size: var(--text-base); }
 .status-badge { font-weight: 600; padding-left: 7px; }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--skip); }
-.dot.tone-ok { background: var(--ok); }
-.dot.tone-danger { background: var(--fail); }
-.dot.tone-warn { background: var(--warn); }
-.dot.tone-info { background: var(--info); }
-.dot.tone-accent { background: var(--accent); }
+/* `color` as well as `background`: the pulse ring below is drawn in `currentColor`, and
+   a dot dropped into a row of ordinary text would otherwise ring in the text's colour. */
+.dot.tone-ok { background: var(--ok); color: var(--ok); }
+.dot.tone-danger { background: var(--fail); color: var(--fail); }
+.dot.tone-warn { background: var(--warn); color: var(--warn); }
+.dot.tone-info { background: var(--info); color: var(--info); }
+.dot.tone-accent { background: var(--accent); color: var(--accent); }
 /* Something is happening right now — the one animation in the status system. */
 .dot.pulsing { position: relative; }
 .dot.pulsing::after {
   content: ""; position: absolute; inset: -3px; border-radius: 50%;
   border: 1.5px solid currentColor; color: inherit;
-  animation: pulse-ring 1.5s infinite ease-out;
+  animation: pulse-ring 1.8s infinite ease-out;
 }
 @keyframes pulse-ring {
   0% { opacity: 0.7; transform: scale(0.8); }
-  100% { opacity: 0; transform: scale(1.6); }
+  100% { opacity: 0; transform: scale(1.7); }
+}
+
+/* Working, wherever `Presence` puts it. The rest of the status system is a tint and a
+   word; this one gets the accent's own border and its weight, because it is the state a
+   person is looking *for*. Loud is not the same as bright: the same teal as every other
+   live thing in the console, one step up in contrast. */
+.status-badge.status-working {
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+  background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; letter-spacing: -0.005em;
 }
 
 .status-text { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); font-weight: 500; }
@@ -1061,18 +1073,27 @@ table { width: 100%; border-collapse: collapse; }
 .rail-heading:first-of-type, .chat-rail .search-field + .rail-heading { margin-top: 2px; }
 .rail-heading .count { font-variant-numeric: tabular-nums; font-weight: 600; opacity: 0.75; }
 .rail-item {
-  display: flex; align-items: center; gap: var(--s2); width: 100%; height: 30px;
+  /* Packed to the left, against the button default: rows carry different things — a
+     count, a "Working…" — and centring made their avatars sit at different depths. */
+  display: flex; align-items: center; justify-content: flex-start;
+  gap: var(--s2); width: 100%; height: 30px;
   padding: 0 6px; border: 0; border-radius: var(--radius-sm);
   background: none; color: var(--text); font-size: var(--text-md); font-weight: 500;
 }
 .rail-item:hover:not(:disabled) { background: var(--surface-2); }
 .rail-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.rail-item .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-item .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-item .hash { flex: none; color: var(--muted); font-weight: 600; }
 .rail-avatar { position: relative; flex: none; display: inline-flex; }
 .rail-avatar .dot {
   position: absolute; right: -3px; bottom: -3px;
   box-shadow: 0 0 0 2px var(--surface);
+}
+/* A working agent's dot is a shade bigger, and rings. The outline is what keeps it
+   legible over the avatar it sits on. */
+.rail-avatar .dot.pulsing { width: 8px; height: 8px; }
+.rail-working {
+  flex: none; font-size: var(--text-xs); font-weight: 600; color: var(--accent);
 }
 .rail-item.active .hash { color: inherit; }
 .rail-empty { padding: 3px 6px 6px; font-size: var(--text-base); color: var(--muted); }
@@ -1095,7 +1116,11 @@ table { width: 100%; border-collapse: collapse; }
   background: var(--surface); box-shadow: var(--shadow-lg);
   animation: hovercard-in 0.12s ease-out;
 }
-.agent-hovercard .row-name { gap: 4px; justify-items: start; }
+/* The name and what the agent is doing, on one line while they fit: the state is about
+   that name, and a card read at a glance should not make the eye travel for it. */
+.agent-hovercard .row-name {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px var(--s2); justify-items: start;
+}
 .agent-hovercard .usage-stack { min-width: 0; }
 .agent-hovercard .btn-secondary { justify-content: center; width: 100%; }
 .hovercard-facts {

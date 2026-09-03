@@ -36,10 +36,12 @@ describe("Chat", () => {
   // jsdom has no matchMedia, and the chat asks it whether there is room to open a
   // conversation beside its list. Narrow by default: a test that means the panel says so.
   let wide = false;
+  let working = false;
 
   beforeEach(() => {
     follows = [];
     wide = false;
+    working = false;
     window.matchMedia = ((query: string) => ({
       media: query, matches: wide, onchange: null,
       addEventListener: () => undefined, removeEventListener: () => undefined,
@@ -51,7 +53,7 @@ describe("Chat", () => {
         { room_id: "r1", name: "all agents", is_default: true },
         { room_id: "r2", name: "release-train", is_default: false },
       ] };
-      if (path === "/agents") return { items: [AGENT] };
+      if (path === "/agents") return { items: [{ ...AGENT, working }] };
       if (path === "/chat/activity") return { rooms: [], agents: [] };
       if (path === "/agents/a1/messages") return { items: [OPENING], pending: [] };
       if (path === "/rooms/r1/messages") return { items: [] };
@@ -166,6 +168,25 @@ describe("Chat", () => {
     expect(panel()).toBeNull();
     expect(host.querySelectorAll(".chat-main").length).toBe(1);
     expect([...host.querySelectorAll("button")].some((node) => node.getAttribute("aria-label") === "All conversations")).toBe(true);
+  });
+
+  it("says which agent is working, in the list and in the conversation", async () => {
+    working = true;
+    wide = true;
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    // In the rail, in words: the dot alone is a hint, and a tooltip is not an answer.
+    const row = [...host.querySelectorAll(".rail-item")].find((node) => node.textContent?.includes("jeff"))!;
+    expect(row.textContent).toContain("Working…");
+    expect(row.querySelector(".dot.tone-accent.pulsing")).not.toBeNull();
+    // …and on the conversation waiting for the reply.
+    expect(panel()!.querySelector(".status-working")!.textContent).toContain("Working…");
+  });
+
+  it("says nothing of the sort when the agent is merely online", async () => {
+    wide = true;
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    expect(host.textContent).not.toContain("Working…");
+    expect(host.querySelector(".dot.tone-accent")).toBeNull();
   });
 
   it("deletes a room, and leaves the default one alone", async () => {

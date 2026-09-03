@@ -216,10 +216,12 @@ export function Badge({ tone = "neutral", children, title, className }: {
 }
 
 /** Presence and lifecycle, as a dot and a word — never as a colour on its own. */
-export function StatusBadge({ tone, label, title, pulse }: {
+export function StatusBadge({ tone, label, title, pulse, className }: {
   tone: Tone; label: ReactNode; title?: string; pulse?: boolean;
+  /** For a state that has to carry further than the rest — see `.status-working`. */
+  className?: string;
 }) {
-  return <span className={`badge status-badge tone-${tone}`} title={title}>
+  return <span className={`badge status-badge tone-${tone}${className ? ` ${className}` : ""}`} title={title}>
     <span className={`dot tone-${tone}${pulse ? " pulsing" : ""}`} aria-hidden="true" />
     {label}
   </span>;
