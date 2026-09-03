@@ -16,13 +16,18 @@
  *     belong to things that float (menus, dialogs, toasts);
  *   - spacing comes from the scale, so a page never invents its own rhythm.
  *
- * Light is the default. Dark follows the OS, and `:root.dark` / `:root.light` let a
- * toggle override it later without touching a single rule below.
+ * Light is the default. Dark follows the OS, and `:root.dark` / `:root.light` let the
+ * sidebar switch override it in either direction without touching a single rule below:
+ * every colour in this file is a token, so a theme is three blocks, not a second sheet.
  */
 
 /* =============================================================== 1. tokens */
 
 :root {
+  /* Native widgets — scrollbars, form controls, the canvas behind the page — read this
+     and nothing else, so it is set wherever the palette is. */
+  color-scheme: light;
+
   /* Radius. Cards and dialogs are the large one; controls the default. */
   --radius-lg: 10px;
   --radius: 8px;
@@ -75,6 +80,9 @@
   --accent-soft: #e6f5f3;
   --accent-border: #99d8d1;
   --on-accent: #ffffff;
+  /* Ink for a solid destructive button: the tint flips between themes, so the text on
+     it has to as well. */
+  --on-fail: #ffffff;
   --brand: #1e3a5f;
   --brand-text: #ffffff;
 
@@ -102,6 +110,9 @@
   --shadow-md: 0 6px 16px -4px rgb(16 24 40 / 0.12);
   --shadow-lg: 0 14px 36px -10px rgb(16 24 40 / 0.24);
   --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+  /* Behind a dialog. Dark needs more of it: there is less distance between the page
+     and the surface floating over it. */
+  --scrim: rgb(15 23 42 / 45%);
 
   --fast: 0.15s ease;
   --slow: 0.2s ease;
@@ -109,6 +120,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
+    color-scheme: dark;
     --bg: #0b1118;
     --surface: #121a23;
     --surface-2: #1a2430;
@@ -124,6 +136,7 @@
     --accent-soft: rgba(20, 184, 166, 0.14);
     --accent-border: rgba(20, 184, 166, 0.38);
     --on-accent: #04231f;
+    --on-fail: #2a0b0b;
     --brand: #3b6ea5;
 
     /* Tints are re-derived rather than reused: a -50 background is invisible here. */
@@ -138,16 +151,23 @@
     --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.5);
     --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.55);
     --shadow-lg: 0 14px 36px -10px rgb(0 0 0 / 0.7);
+    --scrim: rgb(3 7 12 / 68%);
   }
 }
 
-/* Same palette by class, so a toggle can win over the OS in both directions. */
+/* Same palette by class, so the switch can win over the OS in both directions. `.light`
+   needs no palette of its own — it is the one at the top of this file, and the guard on
+   the media query above is what hands it back. */
+:root.light { color-scheme: light; }
+
 :root.dark {
+  color-scheme: dark;
   --bg: #0b1118; --surface: #121a23; --surface-2: #1a2430; --surface-3: #223040;
   --text: #e6edf3; --text-strong: #f4f8fb; --muted: #98a5b5;
   --border: #223040; --border-strong: #2f4053;
   --accent: #14b8a6; --accent-hover: #2dd4bf; --accent-soft: rgba(20, 184, 166, 0.14);
   --accent-border: rgba(20, 184, 166, 0.38); --on-accent: #04231f; --brand: #3b6ea5;
+  --on-fail: #2a0b0b;
   --ok: #4ade80;   --ok-bg: rgba(22, 163, 74, 0.14);     --ok-border: rgba(74, 222, 128, 0.32);
   --warn: #fbbf24; --warn-bg: rgba(217, 119, 6, 0.14);   --warn-border: rgba(251, 191, 36, 0.32);
   --fail: #f87171; --fail-bg: rgba(220, 38, 38, 0.14);   --fail-border: rgba(248, 113, 113, 0.32);
@@ -157,6 +177,7 @@
   --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.5);
   --shadow-md: 0 6px 16px -4px rgb(0 0 0 / 0.55);
   --shadow-lg: 0 14px 36px -10px rgb(0 0 0 / 0.7);
+  --scrim: rgb(3 7 12 / 68%);
 }
 
 /* ================================================================= 2. base */
@@ -252,8 +273,9 @@ button .icon, .btn .icon { width: 15px; height: 15px; }
 .btn-danger:hover:not(:disabled) { background: var(--fail-bg); border-color: var(--fail); }
 /* The filled tone is reserved for the last step of an irreversible action — a
    confirmation's own button — never for one sitting in a row of options. */
-.btn-danger.btn-solid { background: var(--fail); border-color: var(--fail); color: #fff; }
-.btn-danger.btn-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--fail) 86%, #000); }
+.btn-danger.btn-solid { background: var(--fail); border-color: var(--fail); color: var(--on-fail); }
+/* Toward the page, not toward black: in dark the tint is the light colour of the pair. */
+.btn-danger.btn-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--fail) 86%, var(--text-strong)); }
 
 .btn-link {
   height: auto; padding: 0; border: 0; background: none;
@@ -594,7 +616,7 @@ table { width: 100%; border-collapse: collapse; }
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-  padding: var(--s6); background: rgb(15 23 42 / 45%); overflow-y: auto;
+  padding: var(--s6); background: var(--scrim); overflow-y: auto;
 }
 .modal {
   width: min(600px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column;
@@ -689,12 +711,35 @@ table { width: 100%; border-collapse: collapse; }
 .nav-link.active .icon { color: var(--sidebar-accent); opacity: 1; }
 .nav-link:focus-visible { border-color: transparent; box-shadow: 0 0 0 2px var(--sidebar-accent); }
 
-.sidebar-footer { margin-top: auto; padding-top: var(--s4); border-top: 1px solid var(--sidebar-border); }
+.sidebar-footer {
+  margin-top: auto; padding-top: var(--s4); border-top: 1px solid var(--sidebar-border);
+  display: grid; gap: var(--s2);
+}
 .sidebar-footer button {
   width: 100%; justify-content: flex-start; gap: 10px;
   background: transparent; color: var(--sidebar-muted); border-color: var(--sidebar-border);
 }
 .sidebar-footer button:hover:not(:disabled) { background: var(--sidebar-hover); color: var(--sidebar-text); }
+
+/* Light, dark, or whatever the machine says — three states, because "follow the system"
+   is an answer a two-way switch cannot give. It lives in the sidebar, which is dark in
+   both themes, so it takes the sidebar's palette rather than the page's. */
+.theme-toggle {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px;
+  border: 1px solid var(--sidebar-border); border-radius: var(--radius);
+}
+.theme-toggle button {
+  /* `justify-content` too, not only `place-items`: the footer's own button rule packs
+     its content to the start, and on a grid that moves the whole track. */
+  display: grid; place-items: center; justify-content: center;
+  width: auto; height: 26px; padding: 0;
+  border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--sidebar-muted);
+}
+.theme-toggle button:hover:not(:disabled) { background: var(--sidebar-hover); color: var(--sidebar-text); }
+.theme-toggle button.active { background: var(--sidebar-active); color: var(--sidebar-accent); }
+.theme-toggle button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--sidebar-accent); }
+.theme-toggle .icon { width: 15px; height: 15px; }
 
 .main { padding: var(--s6) var(--s7); min-width: 0; }
 
@@ -740,8 +785,10 @@ table { width: 100%; border-collapse: collapse; }
   .brand { padding: 0 var(--s3) 0 var(--s1); }
   .nav-link { width: auto; }
   .nav-link.active { box-shadow: inset 0 -2px 0 var(--sidebar-accent); }
-  .sidebar-footer { margin: 0 0 0 auto; border: 0; padding: 0; }
+  /* A row on the right of the bar, rather than a column at the bottom of a column. */
+  .sidebar-footer { margin: 0 0 0 auto; border: 0; padding: 0; grid-auto-flow: column; align-items: center; }
   .sidebar-footer button { width: auto; }
+  .theme-toggle { flex: none; }
   .main { padding: var(--s5) var(--s4); }
 }
 
@@ -975,6 +1022,34 @@ table { width: 100%; border-collapse: collapse; }
   height: calc(100vh - 168px); min-height: 440px;
 }
 
+/* A conversation opens beside its list, not over it: the list is how you get to the
+   next one, and it is still worth looking at while this one is being read. The panel's
+   width is dragged and remembered, so the column between them is `auto` — the grip — and
+   the panel itself takes exactly what it was left at. */
+.chat-shell.with-thread {
+  /* The share here is the one `clampThread` drags to: past it the grid would start
+     eating the list, and a window resized narrower would push the page sideways. */
+  grid-template-columns: 232px minmax(0, 1fr) auto min(var(--thread-width, 420px), 45%);
+  column-gap: var(--s3);
+}
+.chat-resizer {
+  align-self: stretch; width: 9px; display: grid; place-items: center;
+  cursor: col-resize; touch-action: none;
+}
+.chat-resizer span {
+  width: 3px; height: 46px; border-radius: var(--radius-pill);
+  background: var(--border); transition: background var(--fast);
+}
+.chat-resizer:hover span, .chat-resizer:focus-visible span { background: var(--accent); }
+.chat-resizer:focus-visible { outline: none; }
+/* The panel is the thing being read, so it is the one that carries the emphasis. */
+.chat-thread { box-shadow: var(--shadow-md); }
+.thread-mark {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px;
+  border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent);
+}
+.thread-mark .icon { width: 15px; height: 15px; }
+
 .chat-rail { display: flex; flex-direction: column; gap: 1px; padding: var(--s3); overflow-y: auto; }
 .chat-rail .search-field { max-width: none; margin-bottom: var(--s2); }
 .chat-rail .search-field input { height: var(--control-sm); }
@@ -1137,6 +1212,14 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
 .topic-open .muted { font-weight: 400; }
 .topic-open:hover:not(:disabled) {
   background: var(--accent-soft); border-color: var(--accent-border);
+}
+.topic-open.active { background: var(--accent-soft); border-color: var(--accent-border); }
+
+/* Which row the panel beside the list belongs to — a marked edge rather than a filled
+   row, because the message itself still has to read as a message. */
+.chat-msg.open { background: color-mix(in srgb, var(--accent-soft) 55%, transparent); }
+.chat-msg.open::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--accent);
 }
 
 /* A `$skill` command, as it was typed and as the agent will resolve it. */
@@ -1305,6 +1388,7 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
     grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
     height: calc(100vh - 250px); min-height: 420px; gap: var(--s3);
   }
+  .chat-shell.with-thread { grid-template-columns: minmax(0, 1fr); }
   .chat-rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; max-height: 26vh; padding: var(--s2); }
   .chat-rail .search-field { flex-basis: 100%; }
   .rail-item { width: auto; }

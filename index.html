@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Zidane</title>
+    <!-- The chosen theme, before the first paint. Without this a console set to light on
+         a dark machine (or the reverse) flashes the other palette while the bundle
+         loads. `system` stores nothing and needs nothing: the stylesheet follows the OS
+         on its own. The key is `THEME_KEY` in src/components/theme.tsx. -->
+    <script>
+      try {
+        var theme = localStorage.getItem("zidane.theme");
+        if (theme === "dark" || theme === "light") document.documentElement.classList.add(theme);
+      } catch (error) { /* private mode, blocked storage: the OS answer is a fine one */ }
+    </script>
   </head>
   <body>
     <div id="root"></div>

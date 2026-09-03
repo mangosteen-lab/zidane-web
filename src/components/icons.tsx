@@ -128,6 +128,15 @@ const PATHS: Record<string, ReactNode> = {
   </>,
   filter: <path d="M2.4 3.6h11.2l-4.3 5v4.2l-2.6 1.2V8.6z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />,
   spark: <path d="M8 1.9 9.6 6l4.1 1.6L9.6 9.2 8 13.3 6.4 9.2 2.3 7.6 6.4 6z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />,
+  sun: <>
+    <circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M8 1.3v1.6M8 13.1v1.6M1.3 8h1.6M13.1 8h1.6M3.3 3.3l1.1 1.1M11.6 11.6l1.1 1.1M12.7 3.3l-1.1 1.1M4.4 11.6l-1.1 1.1" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
+  moon: <path d="M13.3 9.7A5.7 5.7 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />,
+  display: <>
+    <rect x="1.9" y="2.7" width="12.2" height="8.3" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.7 13.8h4.6M8 11v2.8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
   more: <>
     <circle cx="3.4" cy="8" r="1.25" fill="currentColor" />
     <circle cx="8" cy="8" r="1.25" fill="currentColor" />

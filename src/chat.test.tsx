@@ -33,15 +33,29 @@ describe("Chat", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   let follows: unknown[] = [];
+  // jsdom has no matchMedia, and the chat asks it whether there is room to open a
+  // conversation beside its list. Narrow by default: a test that means the panel says so.
+  let wide = false;
 
   beforeEach(() => {
     follows = [];
+    wide = false;
+    window.matchMedia = ((query: string) => ({
+      media: query, matches: wide, onchange: null,
+      addEventListener: () => undefined, removeEventListener: () => undefined,
+      addListener: () => undefined, removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
     vi.mocked(api.get).mockImplementation(async (path: string) => {
-      if (path === "/rooms") return { items: [{ room_id: "r1", name: "all agents", is_default: true }] };
+      if (path === "/rooms") return { items: [
+        { room_id: "r1", name: "all agents", is_default: true },
+        { room_id: "r2", name: "release-train", is_default: false },
+      ] };
       if (path === "/agents") return { items: [AGENT] };
       if (path === "/chat/activity") return { rooms: [], agents: [] };
       if (path === "/agents/a1/messages") return { items: [OPENING], pending: [] };
       if (path === "/rooms/r1/messages") return { items: [] };
+      if (path === "/rooms/r2/messages") return { items: [] };
       if (path === "/agents/a1/skills") return { items: [{ name: "pr-fill", description: "Fill in a pull request." }] };
       if (path === "/agents/a1/follow-ups") return { items: follows };
       if (path.startsWith("/agents/a1/events")) return { items: [] };
@@ -63,8 +77,10 @@ describe("Chat", () => {
     await act(async () => { await Promise.resolve(); });
   }
 
-  const button = (label: string) =>
-    [...host.querySelectorAll("button")].find((node) => node.textContent?.includes(label));
+  const button = (label: string, within: ParentNode = host) =>
+    [...within.querySelectorAll("button")].find((node) => node.textContent?.includes(label));
+  /** The conversation panel, when one is open beside the list. */
+  const panel = () => host.querySelector(".chat-thread") as HTMLElement | null;
   const click = async (node?: Element) => {
     await act(async () => { node?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await act(async () => { await Promise.resolve(); });
@@ -79,8 +95,8 @@ describe("Chat", () => {
       node.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
     });
   };
-  const type = async (value: string) => {
-    const box = host.querySelector("textarea")!;
+  const type = async (value: string, within: ParentNode = host) => {
+    const box = within.querySelector("textarea")!;
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     await act(async () => {
       setter.call(box, value);
@@ -115,6 +131,59 @@ describe("Chat", () => {
     await type("why only on CI?");
     await click(button("Send"));
     expect(api.post).toHaveBeenCalledWith("/threads/t1/messages", { text: "why only on CI?" });
+  });
+
+  it("opens a conversation beside its list, and closes it again", async () => {
+    wide = true;
+    await mount({ open: { agentId: "a1" } });
+    // Nothing is open yet: the list is the whole pane, and the reply is not on it.
+    expect(panel()).toBeNull();
+    expect(host.textContent).not.toContain("It races on the index refresh.");
+
+    await click(button("1 reply"));
+    const thread = panel()!;
+    expect(thread).not.toBeNull();
+    // The conversation is in the panel; the list it came from is still there beside it.
+    expect(thread.textContent).toContain("It races on the index refresh.");
+    expect(host.querySelector(".chat-shell")!.className).toContain("with-thread");
+    expect(host.querySelectorAll(".chat-main").length).toBe(2);
+    // …with the row it belongs to marked, so the list still says where you are.
+    expect(host.querySelector(".chat-msg.open")).not.toBeNull();
+
+    // Replying goes to the conversation, not to the list's composer beside it.
+    vi.mocked(api.post).mockResolvedValue({ accepted: true });
+    await type("why only on CI?", thread);
+    await click(button("Send", thread));
+    expect(api.post).toHaveBeenCalledWith("/threads/t1/messages", { text: "why only on CI?" });
+
+    await click([...thread.querySelectorAll("button")].find((node) => node.getAttribute("aria-label") === "Close conversation"));
+    expect(panel()).toBeNull();
+    expect(host.querySelector(".chat-msg.open")).toBeNull();
+  });
+
+  it("covers the pane, with a way back, when there is no room beside the list", async () => {
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    expect(panel()).toBeNull();
+    expect(host.querySelectorAll(".chat-main").length).toBe(1);
+    expect([...host.querySelectorAll("button")].some((node) => node.getAttribute("aria-label") === "All conversations")).toBe(true);
+  });
+
+  it("deletes a room, and leaves the default one alone", async () => {
+    await mount();
+    // The default room is what the rail lands on, and it has nothing to delete: it is
+    // recreated the moment it is missing.
+    expect(host.textContent).toContain("all agents");
+    expect([...host.querySelectorAll("button")].some((node) => node.getAttribute("aria-haspopup") === "menu")).toBe(false);
+
+    await click([...host.querySelectorAll(".rail-item")].find((node) => node.textContent?.includes("release-train")));
+    await click([...host.querySelectorAll("button")].find((node) => node.getAttribute("aria-haspopup") === "menu"));
+    await click(button("Delete room…"));
+    vi.mocked(api.del).mockResolvedValue({ deleted: true });
+    await click(button("Delete room", host.ownerDocument.body));
+    expect(api.del).toHaveBeenCalledWith("/rooms/r2");
+    // Gone from the rail at once, and the view falls back to the default room.
+    expect(host.textContent).not.toContain("release-train");
+    expect(host.textContent).toContain("all agents");
   });
 
   it("completes a $command from the skills the agent has installed", async () => {

@@ -4,6 +4,7 @@ import "./styles.css";
 import { AccountSchedule } from "./components/accountSchedule";
 import { CopyButton, CopyableId, IconButton, MenuItem, OverflowMenu, useCopy } from "./components/controls";
 import { Icon, IconName } from "./components/icons";
+import { ThemeToggle, useTheme } from "./components/theme";
 import { ToastProvider, useToast } from "./components/toast";
 import {
   Avatar, Badge, Banner, Card, EmptyState, ErrorNotice, Field, FilterSelect, Modal,
@@ -164,6 +165,8 @@ type Post = {
   id: string; author: string; time: number; body: ReactNode; message?: Message; text?: string;
   /** Set when the author is one of this account's agents: what its hover card is about. */
   agent?: Agent;
+  /** This row's conversation is the one open in the panel beside it. */
+  active?: boolean;
 };
 
 /**
@@ -241,7 +244,7 @@ function ChatPost({ post, grouped, onOpen, manage }: {
 }) {
   const hover = useAgentHover(post.agent, manage);
   const named = Boolean(post.agent && manage);
-  return <div className={`chat-msg ${grouped ? "grouped" : ""}`}>
+  return <div className={`chat-msg ${grouped ? "grouped" : ""} ${post.active ? "open" : ""}`}>
     <div className="chat-gutter">
       {grouped
         ? <span className="chat-hover-time">{clockTime(post.time)}</span>
@@ -631,10 +634,10 @@ function useCommands(skills: SkillHint[]) {
  * The stream is a list of topics now, so a row has to answer "is this the one I mean"
  * on its own — the opening message, who started it, and what has happened since.
  */
-function TopicMeta({ message, onOpen }: { message: Message; onOpen: () => void }) {
+function TopicMeta({ message, active, onOpen }: { message: Message; active?: boolean; onOpen: () => void }) {
   const thread = message.thread;
   const replies = thread?.reply_count ?? 0;
-  return <button className="topic-open" onClick={onOpen}>
+  return <button className={`topic-open ${active ? "active" : ""}`} onClick={onOpen} aria-current={active ? "true" : undefined}>
     <Icon name="thread" />
     {replies > 0
       ? <><span>{plural(replies, "reply", "replies")}</span><span className="muted">Last reply {clockTime(thread!.last_activity)}</span></>
@@ -650,11 +653,15 @@ function TopicMeta({ message, onOpen }: { message: Message; onOpen: () => void }
  * from here starts a new conversation, which is a thread from its first word, so the
  * whole exchange shares one Pi session.
  */
-function TopicList({ scope, agent, room, agents, manage, onOpen }: {
+function TopicList({ scope, agent, room, agents, manage, onOpen, openThreadId, onDeleteRoom }: {
   scope: { kind: "agent" | "room"; id: string };
   agent?: Agent; room?: Room; agents: Agent[];
   manage?: (agentId: string) => void;
   onOpen: (threadId: string) => void;
+  /** The conversation open in the panel beside this list, if one is. */
+  openThreadId?: string;
+  /** Deleting the room this list belongs to, where that is allowed. */
+  onDeleteRoom?: () => void;
 }) {
   const [text, setText] = useState("");
   const [find, setFind] = useState("");
@@ -700,6 +707,8 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
 
   const needle = find.trim().toLowerCase();
   const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
+  /** Whether this row's conversation is the one open in the panel beside the list. */
+  const showing = (message: Message) => Boolean(openThreadId) && message.thread?.thread_id === openThreadId;
   const posts: Post[] = visible.map((message) => ({
     id: message.message_id,
     author: message.author_type === "user" ? "You" : agent?.name ?? names[message.author_id] ?? message.author_id,
@@ -707,9 +716,10 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
     time: message.created,
     message,
     text: message.text,
+    active: showing(message),
     body: <>
       <MessageBody message={message} mentions={mentionNames} />
-      <TopicMeta message={message} onOpen={() => void open(message)} />
+      <TopicMeta message={message} active={showing(message)} onOpen={() => void open(message)} />
     </>,
   }));
 
@@ -727,7 +737,14 @@ function TopicList({ scope, agent, room, agents, manage, onOpen }: {
     : <ChatHeader
         title={room?.name ?? "Room"} hash
         topic={<>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
-        actions={<ChatSearch value={find} setValue={setFind} label="conversations" />} />;
+        actions={<>
+          <ChatSearch value={find} setValue={setFind} label="conversations" />
+          {/* Behind a menu, and only where it is possible: the default room is recreated
+              the moment it is missing, so it cannot meaningfully be deleted. */}
+          {onDeleteRoom && !room?.is_default && <OverflowMenu label={`More actions for ${room?.name ?? "this room"}`}>
+            <MenuItem icon="trash" danger onClick={onDeleteRoom}>Delete room…</MenuItem>
+          </OverflowMenu>}
+        </>} />;
 
   return <section className="card chat-main">
     {header}
@@ -794,9 +811,11 @@ function WatchChip({ agentId, watch, onStop }: { agentId: string; watch: FollowU
  * This is a thread — its id is the conversation id the agent keys its Pi session on —
  * so what is on screen is exactly what that session remembers.
  */
-function TopicView({ threadId, agent, agents, back, action, manage }: {
+function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
   threadId: string; agent?: Agent; agents: Agent[]; back: () => void; action?: ReactNode;
   manage?: (agentId: string) => void;
+  /** Open beside the list rather than over it: closing it is a dismissal, not a way back. */
+  panel?: boolean;
 }) {
   const [text, setText] = useState("");
   const [find, setFind] = useState("");
@@ -921,10 +940,12 @@ function TopicView({ threadId, agent, agents, back, action, manage }: {
 
   const offline = owner && !owner.online;
   const title = state.thread?.title ?? "Conversation";
-  return <section className="card chat-main">
+  return <section className={`card chat-main${panel ? " chat-thread" : ""}`} aria-label={`Conversation: ${title}`}>
     <ChatHeader
       title={title}
-      avatar={<IconButton icon="back" label="All conversations" onClick={back} />}
+      avatar={panel
+        ? <span className="thread-mark" aria-hidden="true"><Icon name="thread" /></span>
+        : <IconButton icon="back" label="All conversations" onClick={back} />}
       badge={<>
         {state.thread?.status === "compacted" && <Badge tone="warn" title="The agent summarised this one; the next reply revives it from that summary">Archived</Badge>}
         {watch && owner && <WatchChip agentId={owner.agent_id} watch={watch} onStop={() => setWatch(null)} />}
@@ -932,7 +953,11 @@ function TopicView({ threadId, agent, agents, back, action, manage }: {
       topic={owner
         ? <>{owner.name} <span className="dim">· its own Pi session, kept for this conversation</span></>
         : <>Room conversation <span className="dim">· mention @all or an agent by name to dispatch</span></>}
-      actions={<><ChatSearch value={find} setValue={setFind} label="this conversation" />{action}</>} />
+      actions={<>
+        <ChatSearch value={find} setValue={setFind} label="this conversation" />
+        {action}
+        {panel && <IconButton icon="cross" label="Close conversation" onClick={back} />}
+      </>} />
     <div className="chat-body">
       <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} manage={manage}
         empty={loaded ? <>Nothing here matches “{find.trim()}”.</> : <Spinner label="Loading conversation" />} />
@@ -1154,6 +1179,101 @@ function AgentRailItem({ agent, active, unread, onChoose, manage }: {
 }
 
 /**
+ * Whether the viewport matches, tracked live.
+ *
+ * A breakpoint that only changes how something is *drawn* belongs in CSS; this one
+ * changes what is mounted. The conversation beside the list is a second stream and a
+ * second composer, and on a narrow screen there is room for neither — so there it goes
+ * back to covering the pane, with the way back where it has always been.
+ */
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(
+    () => (typeof matchMedia === "function" ? matchMedia(query).matches : false),
+  );
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const list = matchMedia(query);
+    const changed = () => setMatches(list.matches);
+    changed();
+    list.addEventListener("change", changed);
+    return () => list.removeEventListener("change", changed);
+  }, [query]);
+  return matches;
+}
+
+/** Below this the panel would leave nothing worth reading beside it. */
+const THREAD_PANEL_AT = "(min-width: 1100px)";
+const THREAD_WIDTH_KEY = "zidane.chat.thread-width";
+const THREAD_WIDTH = { min: 320, max: 760, default: 420 };
+/**
+ * The most of the row the panel may take — the same share the stylesheet caps it at, so
+ * a drag stops where the layout stops rather than somewhere the grid then ignores.
+ */
+const THREAD_SHARE = 0.45;
+
+function clampThread(width: number, shellWidth?: number) {
+  const room = shellWidth ? Math.max(THREAD_WIDTH.min, shellWidth * THREAD_SHARE) : THREAD_WIDTH.max;
+  return Math.round(Math.min(Math.max(width, THREAD_WIDTH.min), Math.min(THREAD_WIDTH.max, room)));
+}
+
+/** How wide the panel was left last time, in this browser. */
+function readThreadWidth() {
+  try {
+    const stored = Number(localStorage.getItem(THREAD_WIDTH_KEY));
+    return stored > 0 ? clampThread(stored) : THREAD_WIDTH.default;
+  } catch { return THREAD_WIDTH.default; }
+}
+
+/**
+ * The grip between the list and the conversation open beside it.
+ *
+ * How much of the screen a conversation deserves is not something the layout can know —
+ * a long transcript wants width, a glance at the list wants it back — so it is dragged,
+ * and remembered. It is a real separator to the keyboard too: the arrows move it, which
+ * is the only way to reach it without a pointer.
+ */
+function ThreadResizer({ width, drag, nudge, commit }: {
+  width: number;
+  drag: (clientX: number) => void;
+  nudge: (delta: number) => void;
+  commit: () => void;
+}) {
+  function down(event: React.PointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const move = (moving: PointerEvent) => drag(moving.clientX);
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      commit();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  }
+  return <div
+    className="chat-resizer"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Resize the conversation panel"
+    aria-valuenow={width}
+    aria-valuemin={THREAD_WIDTH.min}
+    aria-valuemax={THREAD_WIDTH.max}
+    tabIndex={0}
+    onPointerDown={down}
+    onKeyDown={(event) => {
+      const step = event.shiftKey ? 64 : 16;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      nudge(event.key === "ArrowLeft" ? step : -step);
+      commit();
+    }}
+  ><span /></div>;
+}
+
+/**
  * Chat: a rail of rooms and agents, and whatever is open beside it.
  *
  * A conversation is a thread from its first message. The main stream of a room or a
@@ -1174,7 +1294,15 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
   const [activity, setActivity] = useState<ChatActivity>({ rooms: [], agents: [] });
   const [seen, setSeen] = useState<Record<string, number>>(readSeen);
   const [error, setError] = useState<unknown>(null);
+  // Wide enough for the conversation to sit beside its list rather than over it.
+  const wide = useMediaQuery(THREAD_PANEL_AT);
+  const shell = useRef<HTMLDivElement | null>(null);
+  const [threadWidth, setThreadWidth] = useState(readThreadWidth);
+  // The width during a drag: a pointer moves faster than a render, and what is written
+  // to storage at the end of it must be where the grip actually finished.
+  const dragged = useRef(threadWidth);
   const toast = useToast();
+  const confirm = useConfirm(setError);
   const polled = useRef({ rooms: "", agents: "", activity: "" });
   useEffect(() => {
     let live = true;
@@ -1227,11 +1355,46 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
     setSeen(next);
   }, [targetKey, totals, seen]);
 
+  function sizeThread(next: number) {
+    dragged.current = clampThread(next, shell.current?.getBoundingClientRect().width);
+    setThreadWidth(dragged.current);
+  }
+  function rememberThreadWidth() {
+    try { localStorage.setItem(THREAD_WIDTH_KEY, String(dragged.current)); } catch { /* a full quota is not worth an error */ }
+  }
+
   function choose(next: ChatTarget) {
     setTarget(next);
     // Switching rooms or agents lands on that conversation's list, not on a topic from
     // the last one.
     setTopic("");
+  }
+
+  /** Delete a room, everything said in it, and every conversation opened inside it. */
+  function deleteRoom(room: Room) {
+    confirm.ask({
+      title: "Delete this room?",
+      name: `#${room.name}`,
+      blurb: "Every conversation in it goes with it, for everyone. This cannot be undone.",
+      confirm: "Delete room",
+      run: async () => {
+        await api.del(`/rooms/${room.room_id}`);
+        setRooms((current) => current.filter((item) => item.room_id !== room.room_id));
+        // Nothing to look at here any more: fall back to whatever the rail lists first.
+        setTopic("");
+        setTarget((current) => {
+          if (!(current?.kind === "room" && current.id === room.room_id)) return current;
+          const next = rooms.find((item) => item.is_default) ?? rooms.find((item) => item.room_id !== room.room_id);
+          return next ? { kind: "room", id: next.room_id } : null;
+        });
+        // Its counter is gone too — a later room reusing the key would inherit the badge.
+        const seenNext = { ...readSeen() };
+        delete seenNext[`room:${room.room_id}`];
+        writeSeen(seenNext);
+        setSeen(seenNext);
+        toast(<>Room <b>#{room.name}</b> deleted</>);
+      },
+    });
   }
 
   async function createRoom(name: string) {
@@ -1248,6 +1411,23 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
   const activeRoom = target?.kind === "room" ? rooms.find((item) => item.room_id === target.id) ?? null : null;
   const activeAgent = target?.kind === "agent" ? agents.find((item) => item.agent_id === target.id) ?? null : null;
 
+  // Something to list, and a conversation sitting beside that list rather than over it.
+  const scoped = Boolean(activeRoom || activeAgent);
+  const aside = wide && Boolean(topic) && scoped;
+  const conversation = (asPanel: boolean) => <TopicView
+    key={topic}
+    threadId={topic}
+    agent={activeAgent ?? undefined}
+    agents={agents}
+    back={() => setTopic("")}
+    manage={manage}
+    panel={asPanel}
+    // Beside the list, Manage is already in the list's own header a column away.
+    action={!asPanel && activeAgent
+      ? <button className="btn-secondary btn-sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button>
+      : undefined}
+  />;
+
   return <section className="page-full">
     <PageHeader
       title="Chat"
@@ -1255,7 +1435,11 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
       actions={<button className="btn-secondary btn-sm" onClick={() => setCreating(true)}><Icon name="plus" /> New room</button>}
     />
     <ErrorNotice error={error} />
-    <div className="chat-shell">
+    <div
+      className={`chat-shell ${aside ? "with-thread" : ""}`}
+      ref={shell}
+      style={aside ? { "--thread-width": `${threadWidth}px` } as React.CSSProperties : undefined}
+    >
       <aside className="card chat-rail">
         {rooms.length + agents.length > SEARCHABLE_AT
           && <SearchField value={query} onChange={setQuery} placeholder="Search conversations" shortcut={false} />}
@@ -1277,18 +1461,10 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
         {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
 
-      {topic
-        ? <TopicView
-            key={topic}
-            threadId={topic}
-            agent={activeAgent ?? undefined}
-            agents={agents}
-            back={() => setTopic("")}
-            manage={manage}
-            action={activeAgent ? <button className="btn-secondary btn-sm" onClick={() => manage(activeAgent.agent_id)}>Manage</button> : undefined}
-          />
-        : activeRoom || activeAgent
-          ? <TopicList
+      {scoped
+        ? topic && !aside
+          ? conversation(false)
+          : <TopicList
               key={targetKey}
               scope={activeRoom ? { kind: "room", id: activeRoom.room_id } : { kind: "agent", id: activeAgent!.agent_id }}
               agent={activeAgent ?? undefined}
@@ -1296,10 +1472,30 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
               agents={agents}
               manage={manage}
               onOpen={setTopic}
+              openThreadId={aside ? topic : undefined}
+              onDeleteRoom={activeRoom ? () => deleteRoom(activeRoom) : undefined}
             />
+        : topic
+          ? conversation(false)
           : <div className="card chat-main"><div className="chat-blank">Pick a room or an agent on the left to start talking.</div></div>}
+
+      {/* The conversation, open beside what it was opened from — the list stays there,
+          so following a second one is a click rather than a trip back. */}
+      {aside && <>
+        <ThreadResizer
+          width={threadWidth}
+          drag={(clientX) => {
+            const box = shell.current?.getBoundingClientRect();
+            if (box) sizeThread(box.right - clientX);
+          }}
+          nudge={(delta) => sizeThread(dragged.current + delta)}
+          commit={rememberThreadWidth}
+        />
+        {conversation(true)}
+      </>}
     </div>
     {creating && <NewRoomDialog onClose={() => setCreating(false)} onCreate={createRoom} />}
+    {confirm.dialog}
   </section>;
 }
 
@@ -3095,7 +3291,7 @@ function Account() {
   const active = keys.filter((item) => !item.revoked).length;
   const generate = (className: string) => <button className={className} onClick={() => setCreating(true)}><Icon name="plus" /> Generate key</button>;
 
-  return <section className="page-narrow">
+  return <section className="page-wide">
     <PageHeader
       title="Account"
       description="Your email identity and the registration keys agents use to join this account."
@@ -3195,6 +3391,7 @@ const NAV: [string, string, IconName][] = [
 
 function App() {
   const [authenticated, setAuthenticated] = useState(isAuthenticated());
+  const [theme, setTheme] = useTheme();
   const [page, setPage] = useState(() => location.hash.replace(/^#\/?/, "") || "fleet");
   useEffect(() => {
     const changed = () => setPage(location.hash.replace(/^#\/?/, "") || "fleet");
@@ -3234,6 +3431,7 @@ function App() {
         ><Icon name={icon} />{label}</button>;
       })}
       <div className="sidebar-footer">
+        <ThemeToggle theme={theme} onChange={setTheme} />
         <button onClick={() => logout().then(() => setAuthenticated(false))}><Icon name="back" />Sign out</button>
       </div>
     </nav>
