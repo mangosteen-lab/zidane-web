@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, IconName } from "./icons";
 import { Spinner } from "./ui";
 import { useToast } from "./toast";
@@ -89,19 +89,50 @@ export function IconButton({ icon, label, onClick, disabled, variant = "ghost", 
  * Anything destructive lives behind this: a row of equal buttons makes the irreversible
  * one as easy to hit as the rest. It works from the keyboard the way a menu is expected
  * to — arrows move, Escape closes and returns focus, a click away dismisses it.
+ *
+ * Positioned `fixed` and measured after mounting, rather than absolutely inside the row
+ * it belongs to. Most of these live in a `.table-wrap`, and a container that scrolls in
+ * one axis scrolls in both as far as CSS is concerned — so an absolutely positioned menu
+ * hanging past the last row grew the table's scroll area instead of floating over it,
+ * and opening one on the account lists made the page jump taller. Fixed also lets the
+ * menu flip above the trigger when it is near the bottom of the window.
  */
 export function OverflowMenu({ label = "More actions", children, align = "right" }: {
   label?: string; children: ReactNode; align?: "left" | "right";
 }) {
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
+  const menu = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+
+  // Where it lands: below the trigger by preference, above it when the window ends
+  // first, and never past either edge.
+  useLayoutEffect(() => {
+    if (!open) { setPlace(null); return; }
+    const anchor = trigger.current?.getBoundingClientRect();
+    const size = menu.current?.getBoundingClientRect();
+    if (!anchor || !size) return;
+    const gap = 4;
+    const below = anchor.bottom + gap;
+    const top = below + size.height > window.innerHeight - gap
+      ? Math.max(gap, anchor.top - size.height - gap)
+      : below;
+    const start = align === "right" ? anchor.right - size.width : anchor.left;
+    setPlace({ top, left: Math.max(gap, Math.min(start, window.innerWidth - size.width - gap)) });
+  }, [open, align]);
 
   useEffect(() => {
     if (!open) return;
-    const items = () => [...(box.current?.querySelectorAll<HTMLButtonElement>(".menu button:not([disabled])") ?? [])];
+    const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? [])];
     items()[0]?.focus();
-    const away = (event: MouseEvent) => { if (box.current && !box.current.contains(event.target as Node)) setOpen(false); };
+    // The menu is no longer inside the wrapper as far as the pointer is concerned, so
+    // both have to count as "not away" — otherwise mousedown closes it before the click
+    // it started ever reaches the item.
+    const away = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!box.current?.contains(target) && !menu.current?.contains(target)) setOpen(false);
+    };
     const key = (event: KeyboardEvent) => {
       if (event.key === "Escape") { setOpen(false); trigger.current?.focus(); return; }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -112,9 +143,19 @@ export function OverflowMenu({ label = "More actions", children, align = "right"
       const step = event.key === "ArrowDown" ? 1 : -1;
       nodes[(at + step + nodes.length) % nodes.length].focus();
     };
+    // A fixed menu does not travel with what it was opened from, so scrolling closes it
+    // rather than leaving it stranded over the page.
+    const scrolled = () => setOpen(false);
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", key);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", key); };
+    window.addEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", scrolled);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", scrolled);
+    };
   }, [open]);
 
   return <div className="menu-wrap" ref={box}>
@@ -128,7 +169,13 @@ export function OverflowMenu({ label = "More actions", children, align = "right"
       title={label}
       onClick={() => setOpen(!open)}
     ><Icon name="more" /></button>
-    {open && <div className={`menu menu-${align}`} role="menu" onClick={() => setOpen(false)}>{children}</div>}
+    {open && <div
+      ref={menu}
+      className="menu"
+      role="menu"
+      style={place ? { top: place.top, left: place.left } : { top: 0, left: 0, visibility: "hidden" }}
+      onClick={() => setOpen(false)}
+    >{children}</div>}
   </div>;
 }
 
