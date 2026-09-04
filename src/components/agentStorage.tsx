@@ -16,7 +16,13 @@ type AgentSkill = { skill_id: string; name: string; size_bytes: number; source: 
 type AgentSkillDetail = Omit<AgentSkill, "size_bytes"> & { content: string };
 type AgentSecretValue = { key: string; resolved: boolean };
 type AgentConfig = { config_id: string; name: string; title: string; description: string; normal_keys: string[]; secret_values: AgentSecretValue[]; entry_count: number; sync: boolean; source_id: string | null; created_at: number; updated_at: number };
-type AgentConfigDetail = Omit<AgentConfig, "keys" | "entry_count"> & { values: Record<string, string> };
+/**
+ * The agent's own word for the entries is `normal_values`, both on the way out and on
+ * the way in — `publicConfig` in `agent-data.mjs` names it, and so does the create/update
+ * body. Reading it as `values` meant the editor opened an existing map with no entries at
+ * all, and saving from there would have written that emptiness back.
+ */
+type AgentConfigDetail = Omit<AgentConfig, "keys" | "entry_count"> & { normal_values: Record<string, string> };
 type Entry = { key: string; value: string };
 
 /** Where a skill on the agent came from, in the words the sync uses. */
@@ -253,7 +259,7 @@ function AgentConfigEditor({ agent, initial, saved, cancel }: { agent: AgentTarg
   const [name, setName] = useState(initial?.name ?? "");
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
-  const [entries, setEntries] = useState<Entry[]>(Object.entries(initial?.values ?? {}).map(([key, value]) => ({ key, value })).concat(initial ? [] : [{ key: "", value: "" }]));
+  const [entries, setEntries] = useState<Entry[]>(Object.entries(initial?.normal_values ?? {}).map(([key, value]) => ({ key, value })).concat(initial ? [] : [{ key: "", value: "" }]));
   const [error, setError] = useState<unknown>(null);
   function update(index: number, patch: Partial<Entry>) { setEntries((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry)); }
   async function save() {
@@ -262,7 +268,14 @@ function AgentConfigEditor({ agent, initial, saved, cancel }: { agent: AgentTarg
     if (clean.some((entry) => !entry.key)) return setError(new Error("Every entry needs a key."));
     if (new Set(clean.map((entry) => entry.key)).size !== clean.length) return setError(new Error("Entry keys must be unique."));
     try {
-      const body = { name: name.trim(), title: title.trim() || name.trim(), description: description.trim(), normal_values: Object.fromEntries(clean.map((entry) => [entry.key, entry.value])) };
+      const body = {
+        name: name.trim(), title: title.trim() || name.trim(), description: description.trim(),
+        normal_values: Object.fromEntries(clean.map((entry) => [entry.key, entry.value])),
+        // Handed back untouched. This form does not manage the agent's secret names, and
+        // an update that omits them is taken as "there are none" — so leaving them out
+        // would quietly undeclare every one of them.
+        secret_values: (initial?.secret_values ?? []).map((value) => value.key),
+      };
       if (initial) await api.put(`/agents/${agent.agent_id}/config-maps/${initial.config_id}`, body);
       else await api.post(`/agents/${agent.agent_id}/config-maps`, body);
       saved();
@@ -364,8 +377,8 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
     />
     <div className="row"><SyncBadge sync={viewing.sync} /><span className="mono muted small">{viewing.name}</span></div>
     <ConfigView
-      values={viewing.values}
-      secrets={viewing.secret_values.map((value) => ({ key: value.key, set: value.resolved }))}
+      values={viewing.normal_values}
+      secrets={(viewing.secret_values ?? []).map((value) => ({ key: value.key, set: value.resolved }))}
     />
   </div>;
   return <div className="stack">

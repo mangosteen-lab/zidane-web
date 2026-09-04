@@ -37,7 +37,10 @@ describe("AgentResources", () => {
       if (path === "/agents/a1/config-maps") return { items: [CONFIG] };
       if (path === "/knowledge") return { items: [] };
       if (path === "/agents/a1/skills/s1") return { ...SKILL, content: SKILL_BODY };
-      if (path === "/agents/a1/config-maps/c1") return { ...CONFIG, values: { REGION: "eu-west-1" } };
+      // Exactly what `publicConfig` in agent-data.mjs returns for `config.get`: the
+      // entries are `normal_values`, and the browser reading them as `values` is what
+      // emptied the editor and blanked the viewer.
+      if (path === "/agents/a1/config-maps/c1") return { ...CONFIG, normal_values: { REGION: "eu-west-1" } };
       throw new Error(`unexpected ${path}`);
     });
     host = document.createElement("div");
@@ -71,6 +74,29 @@ describe("AgentResources", () => {
     await click(button("Edit skill"));
     const box = host.querySelector("textarea") as HTMLTextAreaElement;
     expect(box.value).toBe(SKILL_BODY);
+  });
+
+  it("opens the editor on a config map with its entries in it", async () => {
+    await mount();
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith("Config maps")));
+    await click(button("Edit"));
+    const keys = [...pane().querySelectorAll<HTMLInputElement>("input")].map((node) => node.value);
+    expect(keys).toContain("REGION");
+    expect([...pane().querySelectorAll<HTMLTextAreaElement>("textarea")].map((node) => node.value)).toContain("eu-west-1");
+  });
+
+  it("keeps the secret names it was never asked about", async () => {
+    vi.mocked(api.put).mockResolvedValue({});
+    await mount();
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith("Config maps")));
+    await click(button("Edit"));
+    await click(button("Save config map"));
+    // The agent reads an update as the whole record: omitting the declarations it did
+    // not ask about would undeclare them.
+    expect(api.put).toHaveBeenCalledWith(
+      "/agents/a1/config-maps/c1",
+      expect.objectContaining({ normal_values: { REGION: "eu-west-1" }, secret_values: ["TOKEN"] }),
+    );
   });
 
   it("reads a config map's entries without offering to change them", async () => {

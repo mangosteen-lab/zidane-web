@@ -76,20 +76,26 @@ export function SkillView({ content }: { content: string }) {
   </div>;
 }
 
-/** One config map's values. A secret is a name and whether anything is behind it. */
+/**
+ * One config map's values. A secret is a name and whether anything is behind it.
+ *
+ * Both sides are optional and default to nothing: this renders a payload from two
+ * different services, and a missing field should read as "no values" rather than take
+ * the page down with it.
+ */
 export function ConfigView({ values, secrets }: {
-  values: Record<string, string>;
+  values?: Record<string, string>;
   /** `set` is "a value is stored" on the account, "resolved from the environment" on an agent. */
   secrets?: { key: string; set: boolean }[];
 }) {
-  const keys = Object.keys(values).sort();
+  const keys = Object.keys(values ?? {}).sort();
   return <div className="stack">
     <SectionHeader title="Values" level={3} description="Stored and applied as they are." />
     {keys.length ? <div className="table-wrap"><table className="data-table entry-table">
       <thead><tr><th>Key</th><th>Value</th></tr></thead>
       <tbody>{keys.map((key) => <tr key={key}>
         <td className="mono nowrap key-column">{key}</td>
-        <td className="value-column"><pre className="value-readonly">{values[key]}</pre></td>
+        <td className="value-column"><pre className="value-readonly">{values![key]}</pre></td>
       </tr>)}</tbody>
     </table></div> : <p className="muted small">No values.</p>}
 
