@@ -516,6 +516,10 @@ table { width: 100%; border-collapse: collapse; }
   gap: var(--s4) var(--s7); max-width: 800px;
 }
 .detail-field { display: grid; gap: 3px; min-width: 0; }
+/* Where a value may wrap — frontmatter beside a long description — the short one stays
+   at the top of the row rather than floating to the middle of its neighbour. */
+.detail-grid-top .detail-field { align-content: start; }
+.detail-grid-top .detail-value { align-items: flex-start; }
 .detail-field > small { color: var(--muted); font-size: var(--text-sm); font-weight: 500; }
 .detail-value { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-md); }
 .detail-value .mono { font-size: var(--text-base); }
@@ -962,6 +966,18 @@ table { width: 100%; border-collapse: collapse; }
 .entry-table textarea { min-height: 52px; }
 .value-row { display: flex; align-items: center; gap: 6px; }
 .value-row input { flex: 1; }
+/* The key names a value; the value is what there is to read, so it takes the room.
+   `width: 100%` on the value is what makes the key column shrink to its own text —
+   a width on the key alone is only a hint the auto layout is free to ignore. */
+.entry-table .key-column { width: 1%; vertical-align: top; padding-top: 10px; }
+.entry-table .value-column { width: 100%; }
+/* A stored value as it is, in the reading view: wrapped rather than cut, because the
+   point of looking is to see all of it, and monospace because most of these are paths,
+   URLs and identifiers. */
+.value-readonly {
+  margin: 0; font-family: var(--mono); font-size: var(--text-base);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto;
+}
 
 .markdown-preview {
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius);

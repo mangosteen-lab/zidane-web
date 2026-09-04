@@ -4,6 +4,7 @@ import { visibleToAgent } from "../lib/scope";
 import { Icon } from "./icons";
 import { MenuItem, OverflowMenu } from "./controls";
 import { useToast } from "./toast";
+import { ArticleView, ConfigView, SkillView } from "./resourceView";
 import {
   Badge, Banner, EmptyState, ErrorNotice, Field, SectionHeader, SkeletonList, Tabs, useConfirm,
 } from "./ui";
@@ -72,6 +73,7 @@ export async function syncFromAccount(agentId: string): Promise<string> {
     + `Knowledge: ${result.knowledge?.count ?? 0} held.`;
 }
 type AccountArticle = { knowledge_id: string; parent_id: string | null; name: string; description: string; tags: string[]; visibility: string; agent_ids: string[] };
+type AccountArticleDetail = AccountArticle & { content: string; assets: string[] };
 
 export const SYNC_HELP =
   "Brings across every skill, config map, and knowledge article this agent may see, "
@@ -81,6 +83,7 @@ export const SYNC_HELP =
 function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; reload: number; onCount: (count: number) => void }) {
   const [items, setItems] = useState<AgentSkill[]>([]);
   const [editing, setEditing] = useState<AgentSkillDetail | "new" | null>(null);
+  const [viewing, setViewing] = useState<AgentSkillDetail | null>(null);
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -98,7 +101,15 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
     } catch (exception) { setError(exception); }
     finally { setLoaded(true); }
   }
-  useEffect(() => { setEditing(null); void load(); }, [agent.agent_id, available, reload]);
+  useEffect(() => { setEditing(null); setViewing(null); void load(); }, [agent.agent_id, available, reload]);
+
+  /** Read one, without opening the form that changes it. */
+  async function open(item: AgentSkill) {
+    try {
+      setError(null);
+      setViewing(await api.get<AgentSkillDetail>(`/agents/${agent.agent_id}/skills/${item.skill_id}`));
+    } catch (exception) { setError(exception); }
+  }
 
   async function begin(item?: AgentSkill) {
     if (!item) {
@@ -165,6 +176,21 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
     });
   }
 
+  if (viewing) return <div className="stack">
+    <SectionHeader
+      title={viewing.name}
+      description={`Installed in ${agent.name}’s local skills directory, and loaded by new Pi sessions.`}
+      actions={<>
+        <button className="btn-secondary" onClick={() => setViewing(null)}><Icon name="back" /> Skills</button>
+        <button className="btn-primary" onClick={() => { setName(viewing.name); setContent(viewing.content); setViewing(null); setEditing(viewing); }} disabled={!available}>
+          <Icon name="edit" /> Edit skill
+        </button>
+      </>}
+    />
+    <div className="row"><SourceBadge source={viewing.source} /></div>
+    <SkillView content={viewing.content} />
+  </div>;
+
   if (editing) return <div className="stack">
     <SectionHeader
       title={editing === "new" ? "New skill" : `Edit ${editing.name}`}
@@ -199,6 +225,7 @@ function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; re
           <td className="muted nowrap size-column" title={exactBytes(item.size_bytes)}>{formatBytes(item.size_bytes)}</td>
           <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
           <td className="row-actions"><div className="row">
+            <button className="btn-secondary btn-sm" onClick={() => void open(item)} disabled={!available}>View</button>
             <button className="btn-secondary btn-sm" onClick={() => void begin(item)} disabled={!available}>Edit</button>
             <OverflowMenu label={`More actions for ${item.name}`}>
               <MenuItem
@@ -286,6 +313,7 @@ function AgentConfigEditor({ agent, initial, saved, cancel }: { agent: AgentTarg
 function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; reload: number; onCount: (count: number) => void }) {
   const [items, setItems] = useState<AgentConfig[]>([]);
   const [editing, setEditing] = useState<AgentConfigDetail | "new" | null>(null);
+  const [viewing, setViewing] = useState<AgentConfigDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
@@ -300,12 +328,15 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
     } catch (exception) { setError(exception); }
     finally { setLoaded(true); }
   }
-  useEffect(() => { setEditing(null); void load(); }, [agent.agent_id, available, reload]);
+  useEffect(() => { setEditing(null); setViewing(null); void load(); }, [agent.agent_id, available, reload]);
+  async function detail(item: AgentConfig) {
+    return api.get<AgentConfigDetail>(`/agents/${agent.agent_id}/config-maps/${item.config_id}`);
+  }
   async function beginEdit(item: AgentConfig) {
-    try {
-      setError(null);
-      setEditing(await api.get<AgentConfigDetail>(`/agents/${agent.agent_id}/config-maps/${item.config_id}`));
-    } catch (exception) { setError(exception); }
+    try { setError(null); setEditing(await detail(item)); } catch (exception) { setError(exception); }
+  }
+  async function beginView(item: AgentConfig) {
+    try { setError(null); setViewing(await detail(item)); } catch (exception) { setError(exception); }
   }
   function remove(item: AgentConfig) {
     confirm.ask({
@@ -317,9 +348,26 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
   if (editing) return <AgentConfigEditor
     agent={agent}
     initial={editing === "new" ? undefined : editing}
-    saved={() => { setEditing(null); void load(); toast("Config map saved on the agent"); }}
+    saved={() => { setEditing(null); setViewing(null); void load(); toast("Config map saved on the agent"); }}
     cancel={() => setEditing(null)}
   />;
+  if (viewing) return <div className="stack">
+    <SectionHeader
+      title={viewing.title || viewing.name}
+      description={viewing.description || `Stored inside ${agent.name} and applied to new sessions.`}
+      actions={<>
+        <button className="btn-secondary" onClick={() => setViewing(null)}><Icon name="back" /> Config maps</button>
+        <button className="btn-primary" onClick={() => { setViewing(null); setEditing(viewing); }} disabled={!available}>
+          <Icon name="edit" /> Edit config map
+        </button>
+      </>}
+    />
+    <div className="row"><SyncBadge sync={viewing.sync} /><span className="mono muted small">{viewing.name}</span></div>
+    <ConfigView
+      values={viewing.values}
+      secrets={viewing.secret_values.map((value) => ({ key: value.key, set: value.resolved }))}
+    />
+  </div>;
   return <div className="stack">
     <SectionHeader
       title="Config maps"
@@ -348,6 +396,7 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
           </div></td>
           <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
           <td className="row-actions"><div className="row">
+            <button className="btn-secondary btn-sm" onClick={() => void beginView(item)} disabled={!available}>View</button>
             <button className="btn-secondary btn-sm" onClick={() => void beginEdit(item)} disabled={!available}>Edit</button>
             <OverflowMenu label={`More actions for ${item.name}`}>
               <MenuItem icon="trash" danger disabled={!available} onClick={() => remove(item)}>Delete config map…</MenuItem>
@@ -366,6 +415,7 @@ function AgentConfigsSection({ agent, reload, onCount }: { agent: AgentTarget; r
  */
 function AgentKnowledgeSection({ agent, reload, onCount }: { agent: AgentTarget; reload: number; onCount: (count: number) => void }) {
   const [items, setItems] = useState<AccountArticle[]>([]);
+  const [viewing, setViewing] = useState<AccountArticleDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
@@ -377,6 +427,24 @@ function AgentKnowledgeSection({ agent, reload, onCount }: { agent: AgentTarget;
       .catch(setError)
       .finally(() => setLoaded(true));
   }, [agent.agent_id, reload]);
+
+  /** The listing is the account's, which omits the body; reading one asks for it. */
+  async function open(item: AccountArticle) {
+    try {
+      setError(null);
+      setViewing(await api.get<AccountArticleDetail>(`/knowledge/${item.knowledge_id}`));
+    } catch (exception) { setError(exception); }
+  }
+
+  if (viewing) return <div className="stack">
+    <SectionHeader
+      title={viewing.name}
+      description={<>Shared with {agent.name}. Knowledge is account-owned — change it in Resources, and it reaches the agent on its next sync.</>}
+      actions={<button className="btn-secondary" onClick={() => setViewing(null)}><Icon name="back" /> Knowledge</button>}
+    />
+    <ArticleView description={viewing.description} tags={viewing.tags} assets={viewing.assets} content={viewing.content} />
+  </div>;
+
   return <div className="stack">
     <SectionHeader
       title="Knowledge"
@@ -389,6 +457,9 @@ function AgentKnowledgeSection({ agent, reload, onCount }: { agent: AgentTarget;
           <b>{item.name}</b>
           {item.description && <div className="muted small ellipsis-2">{item.description}</div>}
           {item.tags.length > 0 && <div className="chip-list">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div>}
+        </div>
+        <div className="row-actions">
+          <button className="btn-secondary btn-sm" onClick={() => void open(item)}>View</button>
         </div>
       </div>)}</div>
       : <EmptyState icon="book" title="No knowledge shared" blurb="Share an article with this agent from Resources, then sync." compact />}

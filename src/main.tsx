@@ -4,6 +4,7 @@ import "./styles.css";
 import { AccountSchedule } from "./components/accountSchedule";
 import { CopyButton, CopyableId, IconButton, MenuItem, OverflowMenu, useCopy } from "./components/controls";
 import { Icon, IconName } from "./components/icons";
+import { ArticleView, ConfigView, Fact, SkillView } from "./components/resourceView";
 import { ThemeToggle, useTheme } from "./components/theme";
 import { ToastProvider, useToast } from "./components/toast";
 import {
@@ -2666,6 +2667,65 @@ function KnowledgeEditor({ initial, articles, agents, done, cancel }: { initial?
   </section>;
 }
 
+/**
+ * Reading a resource before touching it.
+ *
+ * A list used to open the form that changes a thing, which is the wrong door for the
+ * common case: most of the time somebody wants to know what a skill says, what a config
+ * map holds, or what an article covers. These three pages answer that, and hand over to
+ * the editor with one button — the same shell, so the way back is where it was.
+ */
+function SkillViewer({ item, edit, cancel }: { item: AccountSkillDetail; edit: () => void; cancel: () => void }) {
+  return <section className="page">
+    <PageHeader
+      title={item.name}
+      back={{ label: "Resources", onClick: cancel }}
+      meta={<><VisibilityBadge item={item} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>{formatBytes(item.size_bytes)} · updated {formatAgo(item.updated_at)}</span></>}
+      description={<>A reusable <code>SKILL.md</code> held by the account. Agents you share it with import a copy into their own skills directory.</>}
+      actions={<button className="btn-primary" onClick={edit}><Icon name="edit" /> Edit skill</button>}
+    />
+    <Card><SkillView content={item.content} /></Card>
+  </section>;
+}
+
+function ConfigMapViewer({ item, edit, cancel }: { item: ConfigMap; edit: () => void; cancel: () => void }) {
+  return <section className="page">
+    <PageHeader
+      title={item.title || item.name}
+      back={{ label: "Resources", onClick: cancel }}
+      meta={<><VisibilityBadge item={item} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>Updated {formatAgo(item.updated_at)}</span></>}
+      description={item.description || "Shared configuration an agent applies to its environment."}
+      actions={<button className="btn-primary" onClick={edit}><Icon name="edit" /> Edit config map</button>}
+    />
+    <Card>
+      <div className="detail-grid">
+        <Fact label="Name"><span className="mono ellipsis" title={item.name}>{item.name}</span></Fact>
+        <Fact label="Title"><span className="ellipsis">{item.title || item.name}</span></Fact>
+      </div>
+    </Card>
+    <Card>
+      <ConfigView
+        values={item.normal_values}
+        secrets={item.secret_values.map((value) => ({ key: value.key, set: value.configured }))}
+      />
+    </Card>
+  </section>;
+}
+
+function ArticleViewer({ item, articles, edit, cancel }: { item: Article; articles: Article[]; edit: () => void; cancel: () => void }) {
+  const parent = articles.find((other) => other.knowledge_id === item.parent_id);
+  return <section className="page">
+    <PageHeader
+      title={item.name}
+      back={{ label: "Resources", onClick: cancel }}
+      meta={<><VisibilityBadge item={item} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>Updated {formatAgo(item.updated_at)}</span></>}
+      description={parent ? `Filed under ${parent.name}.` : "A top-level article, searchable by every agent it is shared with."}
+      actions={<button className="btn-primary" onClick={edit}><Icon name="edit" /> Edit article</button>}
+    />
+    <Card><ArticleView description={item.description} tags={item.tags} assets={item.assets} content={item.content} /></Card>
+  </section>;
+}
+
 function SkillEditor({ initial, agents, done, cancel }: { initial?: AccountSkillDetail; agents: Agent[]; done: () => void; cancel: () => void }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [content, setContent] = useState(initial?.content ?? "---\nname: new-skill\ndescription: Describe when this skill should be used.\n---\n\n# New skill\n\nAdd the skill instructions here.\n");
@@ -2993,26 +3053,27 @@ function SkillRepositoryPanel({ skills, maps, articles, reload, onStatus }: { sk
 }
 
 /** The knowledge tree, indented by parent. */
-function KnowledgeRows({ articles, parent, depth, edit, remove }: { articles: Article[]; parent: string | null; depth: number; edit: (item: Article) => void; remove: (item: Article) => void }) {
+function KnowledgeRows({ articles, parent, depth, view, edit, remove }: { articles: Article[]; parent: string | null; depth: number; view: (item: Article) => void; edit: (item: Article) => void; remove: (item: Article) => void }) {
   const children = articles.filter((item) => (item.parent_id ?? null) === parent);
   return <>{children.map((item) => <Fragment key={item.knowledge_id}>
     <tr>
-      <td><ResourceName name={item.name} description={item.description} depth={depth} onOpen={() => edit(item)} /></td>
+      <td><ResourceName name={item.name} description={item.description} depth={depth} onOpen={() => view(item)} /></td>
       <td>{item.tags.length ? <div className="chip-list">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div> : <span className="muted">—</span>}</td>
       <td className="muted">{item.assets.length || "—"}</td>
       <td><VisibilityBadge item={item} /></td>
       <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
-      <td className="row-actions"><RowActions edit={() => edit(item)} remove={() => remove(item)} label={item.name} /></td>
+      <td className="row-actions"><RowActions view={() => view(item)} edit={() => edit(item)} remove={() => remove(item)} label={item.name} /></td>
     </tr>
-    <KnowledgeRows articles={articles} parent={item.knowledge_id} depth={depth + 1} edit={edit} remove={remove} />
+    <KnowledgeRows articles={articles} parent={item.knowledge_id} depth={depth + 1} view={view} edit={edit} remove={remove} />
   </Fragment>)}</>;
 }
 
 /**
  * A resource's name, which is the thing the row is scanned for.
  *
- * Clickable, because opening the editor is what a name is for; the description under it
- * is only rendered when the resource actually has one.
+ * Clickable, and it opens the reading view rather than the form: looking is the common
+ * errand, and Edit is one button away from there. The description under it is only
+ * rendered when the resource actually has one.
  */
 function ResourceName({ name, secondary, description, depth, onOpen }: {
   name: string; secondary?: string; description?: string; depth?: number; onOpen: () => void;
@@ -3024,9 +3085,10 @@ function ResourceName({ name, secondary, description, depth, onOpen }: {
   </div>;
 }
 
-/** Edit stays in reach; delete goes behind the overflow, as everywhere else. */
-function RowActions({ edit, remove, label }: { edit: () => void; remove: () => void; label: string }) {
+/** Read and change stay in reach; delete goes behind the overflow, as everywhere else. */
+function RowActions({ view, edit, remove, label }: { view: () => void; edit: () => void; remove: () => void; label: string }) {
   return <div className="row">
+    <button className="btn-secondary btn-sm" onClick={view}>View</button>
     <button className="btn-secondary btn-sm" onClick={edit}>Edit</button>
     <OverflowMenu label={`More actions for ${label}`}>
       <MenuItem icon="trash" danger onClick={remove}>Delete…</MenuItem>
@@ -3069,7 +3131,7 @@ const RESOURCE_COPY = {
  * what is already loaded — the lists are small enough that a round trip per keystroke
  * would be slower than the filter, and neither touches what is stored.
  */
-function Resources() {
+export function Resources() {
   const [section, setSection] = useState<"skills" | "config" | "knowledge">("skills");
   const [skills, setSkills] = useState<AccountSkill[]>([]);
   const [maps, setMaps] = useState<ConfigMap[]>([]);
@@ -3079,6 +3141,11 @@ function Resources() {
   const [editingSkill, setEditingSkill] = useState<AccountSkillDetail | "new" | null>(null);
   const [editingMap, setEditingMap] = useState<ConfigMap | "new" | null>(null);
   const [editingArticle, setEditingArticle] = useState<Article | "new" | null>(null);
+  // What is being read. A viewer hands its own item to the editor, so opening the form
+  // from one costs no second request.
+  const [viewingSkill, setViewingSkill] = useState<AccountSkillDetail | null>(null);
+  const [viewingMap, setViewingMap] = useState<ConfigMap | null>(null);
+  const [viewingArticle, setViewingArticle] = useState<Article | null>(null);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"any" | Visibility>("any");
   const [loaded, setLoaded] = useState(false);
@@ -3104,9 +3171,14 @@ function Resources() {
   }
   useEffect(() => { void load(); }, []);
 
-  async function beginEditSkill(item: AccountSkill) { try { setError(null); setEditingSkill(await api.get<AccountSkillDetail>(`/skills/${item.skill_id}`)); } catch (exception) { setError(exception); } }
-  // The listing omits content and assets to stay cheap; the editor needs both.
-  async function beginEditArticle(item: Article) { try { setError(null); setEditingArticle(await api.get<Article>(`/knowledge/${item.knowledge_id}`)); } catch (exception) { setError(exception); } }
+  // The listing omits content and assets to stay cheap; both the viewer and the editor
+  // need them, so each opens with the same fetch.
+  async function skillDetail(item: AccountSkill) { return api.get<AccountSkillDetail>(`/skills/${item.skill_id}`); }
+  async function articleDetail(item: Article) { return api.get<Article>(`/knowledge/${item.knowledge_id}`); }
+  async function beginEditSkill(item: AccountSkill) { try { setError(null); setEditingSkill(await skillDetail(item)); } catch (exception) { setError(exception); } }
+  async function beginEditArticle(item: Article) { try { setError(null); setEditingArticle(await articleDetail(item)); } catch (exception) { setError(exception); } }
+  async function beginViewSkill(item: AccountSkill) { try { setError(null); setViewingSkill(await skillDetail(item)); } catch (exception) { setError(exception); } }
+  async function beginViewArticle(item: Article) { try { setError(null); setViewingArticle(await articleDetail(item)); } catch (exception) { setError(exception); } }
 
   function removeSkill(item: AccountSkill) {
     confirm.ask({
@@ -3131,10 +3203,19 @@ function Resources() {
     });
   }
 
-  function saved(what: string) { setEditingSkill(null); setEditingMap(null); setEditingArticle(null); toast(what); void load(); }
+  function saved(what: string) {
+    setEditingSkill(null); setEditingMap(null); setEditingArticle(null);
+    setViewingSkill(null); setViewingMap(null); setViewingArticle(null);
+    toast(what); void load();
+  }
   if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={() => saved(editingSkill === "new" ? "Skill created" : "Skill updated")} cancel={() => setEditingSkill(null)} />;
   if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={() => saved(editingMap === "new" ? "Config map created" : "Config map updated")} cancel={() => setEditingMap(null)} />;
   if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={() => saved(editingArticle === "new" ? "Article created" : "Article updated")} cancel={() => setEditingArticle(null)} />;
+  // Reading comes after editing: opening the form from a viewer leaves the viewer behind
+  // it, so cancelling a change returns to what was being read rather than to the list.
+  if (viewingSkill) return <SkillViewer item={viewingSkill} edit={() => setEditingSkill(viewingSkill)} cancel={() => setViewingSkill(null)} />;
+  if (viewingMap) return <ConfigMapViewer item={viewingMap} edit={() => setEditingMap(viewingMap)} cancel={() => setViewingMap(null)} />;
+  if (viewingArticle) return <ArticleViewer item={viewingArticle} articles={articles} edit={() => setEditingArticle(viewingArticle)} cancel={() => setViewingArticle(null)} />;
 
   const needle = query.trim().toLowerCase();
   const hit = (...fields: (string | undefined)[]) =>
@@ -3196,11 +3277,11 @@ function Resources() {
           <thead><tr><th>Name</th><th>Visibility</th><th className="size-column">Size</th><th>Updated</th><th /></tr></thead>
           <tbody>
             {!loaded ? <SkeletonRows columns={5} /> : shownSkills.map((item) => <tr key={item.skill_id}>
-              <td><ResourceName name={item.name} onOpen={() => void beginEditSkill(item)} /></td>
+              <td><ResourceName name={item.name} onOpen={() => void beginViewSkill(item)} /></td>
               <td><VisibilityBadge item={item} /></td>
               <td className="muted nowrap size-column" title={exactBytes(item.size_bytes)}>{formatBytes(item.size_bytes)}</td>
               <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
-              <td className="row-actions"><RowActions edit={() => void beginEditSkill(item)} remove={() => removeSkill(item)} label={item.name} /></td>
+              <td className="row-actions"><RowActions view={() => void beginViewSkill(item)} edit={() => void beginEditSkill(item)} remove={() => removeSkill(item)} label={item.name} /></td>
             </tr>)}
             {loaded && !shownSkills.length && <tr><td colSpan={5}><div className="empty">Nothing matches this search.</div></td></tr>}
           </tbody>
@@ -3212,7 +3293,7 @@ function Resources() {
           <thead><tr><th>Name</th><th>Values</th><th>Secret values</th><th>Visibility</th><th>Updated</th><th /></tr></thead>
           <tbody>
             {!loaded ? <SkeletonRows columns={6} /> : shownMaps.map((item) => <tr key={item.config_map_id}>
-              <td><ResourceName name={item.title || item.name} secondary={item.title !== item.name ? item.name : undefined} description={item.description} onOpen={() => setEditingMap(item)} /></td>
+              <td><ResourceName name={item.title || item.name} secondary={item.title !== item.name ? item.name : undefined} description={item.description} onOpen={() => setViewingMap(item)} /></td>
               <td>{Object.keys(item.normal_values).length ? <div className="chip-list">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div> : <span className="muted">None</span>}</td>
               <td>{item.secret_values.length
                 ? <div className="chip-list">{item.secret_values.map((value) => <span className="chip" key={value.key} title={value.configured ? "A value is stored" : "Declared, no value set"}>
@@ -3221,7 +3302,7 @@ function Resources() {
                 : <span className="muted">None</span>}</td>
               <td><VisibilityBadge item={item} /></td>
               <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
-              <td className="row-actions"><RowActions edit={() => setEditingMap(item)} remove={() => removeMap(item)} label={item.name} /></td>
+              <td className="row-actions"><RowActions view={() => setViewingMap(item)} edit={() => setEditingMap(item)} remove={() => removeMap(item)} label={item.name} /></td>
             </tr>)}
             {loaded && !shownMaps.length && <tr><td colSpan={6}><div className="empty">Nothing matches this search.</div></td></tr>}
           </tbody>
@@ -3234,14 +3315,14 @@ function Resources() {
           <tbody>
             {!loaded ? <SkeletonRows columns={6} /> : filtering
               ? shownArticles.map((item) => <tr key={item.knowledge_id}>
-                <td><ResourceName name={item.name} description={item.description} onOpen={() => void beginEditArticle(item)} /></td>
+                <td><ResourceName name={item.name} description={item.description} onOpen={() => void beginViewArticle(item)} /></td>
                 <td>{item.tags.length ? <div className="chip-list">{item.tags.map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div> : <span className="muted">—</span>}</td>
                 <td className="muted">{item.assets.length || "—"}</td>
                 <td><VisibilityBadge item={item} /></td>
                 <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
-                <td className="row-actions"><RowActions edit={() => void beginEditArticle(item)} remove={() => removeArticle(item)} label={item.name} /></td>
+                <td className="row-actions"><RowActions view={() => void beginViewArticle(item)} edit={() => void beginEditArticle(item)} remove={() => removeArticle(item)} label={item.name} /></td>
               </tr>)
-              : <KnowledgeRows articles={articles} parent={null} depth={0} edit={(item) => void beginEditArticle(item)} remove={removeArticle} />}
+              : <KnowledgeRows articles={articles} parent={null} depth={0} view={(item) => void beginViewArticle(item)} edit={(item) => void beginEditArticle(item)} remove={removeArticle} />}
             {loaded && filtering && !shownArticles.length && <tr><td colSpan={6}><div className="empty">Nothing matches this search.</div></td></tr>}
           </tbody>
         </table></div>
