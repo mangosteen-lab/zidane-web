@@ -15,7 +15,9 @@ import {
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
-import { AgentAvatar, AgentIcon } from "./lib/agentIcon";
+import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
+import { AgentActivity, JoinOrganization, Organization, RoomPeople } from "./components/organization";
+import { MyOrg, RoomDetail, forgetMe, isActiveMember, personLabel, useMe } from "./lib/org";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
   BUILT_IN_COMMANDS, ChatActivity, clockTime, CommandSigil, commandKey, commandToken,
@@ -64,7 +66,11 @@ type LLMAuthFlow = {
 };
 type AccountSkill = Scope & { skill_id: string; name: string; size_bytes: number; updated_at: number };
 type AccountSkillDetail = AccountSkill & { content: string };
-type Room = { room_id: string; name: string; is_default: boolean };
+type Room = {
+  room_id: string; name: string; is_default: boolean;
+  // Set on a room shared with the organization; a personal room has none of these.
+  org_id?: string | null; owner_id?: string; member_count?: number; agent_ids?: string[];
+};
 type Thread = { thread_id: string; agent_id: string | null; room_id: string | null; parent_message_id: string; title: string; status: "live" | "compacted"; reply_count?: number; last_activity: number; created: number };
 type Article = {
   knowledge_id: string; parent_id: string | null; name: string; description: string;
@@ -72,6 +78,8 @@ type Article = {
 } & Scope & { updated_at: number };
 type Message = {
   message_id: string; author_type: string; author_id: string; text: string; created: number;
+  /** Who wrote it, when a person did — a shared room has more than one. */
+  author_name?: string | null;
   thread?: Thread | null;
   // Set only on a message the control plane generated — today, a scheduled run's report.
   kind?: string | null; outcome?: string | null; subject?: string | null; duration?: string | null;
@@ -146,13 +154,14 @@ function ModelChip({ telemetry }: { telemetry?: Record<string, any> }) {
 function Login({ ready }: { ready: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
   const [mode, setMode] = useState("login");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   async function submit(event: FormEvent) {
     event.preventDefault(); setError(null); setBusy(true);
     try {
-      if (mode === "signup") await signup(email, password);
+      if (mode === "signup") await signup(email, password, name.trim());
       else await login(email, password);
       ready();
     }
@@ -163,6 +172,9 @@ function Login({ ready }: { ready: () => void }) {
     <h1>zi<span>dane</span></h1>
     <p>{mode === "signup" ? "Create your personal Zidane account." : "Sign in with your email to manage autonomous Pi agents."}</p>
     <ErrorNotice error={error} />
+    {mode === "signup" && <Field label="Your name" help="What people in your organization see you called.">
+      <input value={name} autoComplete="name" maxLength={80} onChange={(event) => setName(event.target.value)} />
+    </Field>}
     <Field label="Email">
       <input value={email} type="email" autoComplete="email" required onChange={(event) => setEmail(event.target.value)} />
     </Field>
@@ -183,6 +195,8 @@ type Post = {
   id: string; author: string; time: number; body: ReactNode; message?: Message; text?: string;
   /** Set when the author is one of this account's agents: what its hover card is about. */
   agent?: Agent;
+  /** Somebody else's agent in a shared room: its face, with no card to manage it from. */
+  face?: IconBearer;
   /** This row's conversation is the one open in the panel beside it. */
   active?: boolean;
 };
@@ -267,7 +281,7 @@ function ChatPost({ post, grouped, onOpen, manage }: {
       {grouped
         ? <span className="chat-hover-time">{clockTime(post.time)}</span>
         : <span className={named ? "chat-identity" : undefined} {...hover.trigger}>
-            {post.agent ? <AgentAvatar agent={post.agent} /> : <Avatar name={post.author} />}
+            {post.agent || post.face ? <AgentAvatar agent={post.agent ?? post.face} /> : <Avatar name={post.author} />}
           </span>}
     </div>
     <div>
@@ -647,6 +661,56 @@ function useCommands(skills: SkillHint[]) {
 }
 
 /**
+ * The people and agents of a shared room, kept fresh while it is open.
+ *
+ * A personal room has neither — its owner's whole roster answers in it — so nothing is
+ * fetched for one.
+ */
+function useRoomDetail(roomId: string | undefined, shared: boolean) {
+  const [detail, setDetail] = useState<RoomDetail | null>(null);
+  useEffect(() => {
+    if (!roomId || !shared) { setDetail(null); return; }
+    let live = true;
+    let last = "";
+    const load = () => api.get<RoomDetail>(`/rooms/${roomId}`)
+      .then((result) => {
+        if (!live) return;
+        const seen = JSON.stringify(result);
+        if (seen === last) return;
+        last = seen;
+        setDetail(result);
+      })
+      .catch(() => undefined);
+    load();
+    const timer = setInterval(() => { if (!document.hidden) load(); }, 5_000);
+    return () => { live = false; clearInterval(timer); };
+  }, [roomId, shared]);
+  return detail;
+}
+
+/**
+ * The agents a room can mention.
+ *
+ * A personal room reaches the whole roster. A shared room reaches only the agents added
+ * to it — yours drawn from your own roster, with everything it knows, and anybody else's
+ * from the room, which says only what a member may see.
+ */
+function useReach(own: Agent[], room: Room | undefined): { reach: Agent[]; detail: RoomDetail | null; shared: boolean } {
+  const shared = Boolean(room?.org_id);
+  const detail = useRoomDetail(room?.room_id, shared);
+  const reach = useMemo(() => {
+    if (!shared) return own;
+    const mine = new Map(own.map((agent) => [agent.agent_id, agent]));
+    return (detail?.agents ?? []).map((item) => mine.get(item.agent_id) ?? {
+      agent_id: item.agent_id, name: item.name, description: item.description, icon: item.icon,
+      online: item.online, status: item.online ? "ONLINE" : "OFFLINE",
+      agent_version: "", capacity: 0, last_seen: 0, capabilities: {},
+    });
+  }, [own, detail, shared]);
+  return { reach, detail, shared };
+}
+
+/**
  * A conversation as it appears in the list: what it is about, and how it is going.
  *
  * The stream is a list of topics now, so a row has to answer "is this the one I mean"
@@ -671,9 +735,11 @@ function TopicMeta({ message, active, onOpen }: { message: Message; active?: boo
  * from here starts a new conversation, which is a thread from its first word, so the
  * whole exchange shares one Pi session.
  */
-function TopicList({ scope, agent, room, agents, manage, onOpen, openThreadId, onDeleteRoom }: {
+function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThreadId, onDeleteRoom, onPeople }: {
   scope: { kind: "agent" | "room"; id: string };
   agent?: Agent; room?: Room; agents: Agent[];
+  /** Who is in a shared room, and which agents answer there. */
+  onPeople?: () => void;
   manage?: (agentId: string) => void;
   onOpen: (threadId: string) => void;
   /** The conversation open in the panel beside this list, if one is. */
@@ -689,14 +755,18 @@ function TopicList({ scope, agent, room, agents, manage, onOpen, openThreadId, o
   const caret = useRef(0);
   const path = scope.kind === "agent" ? `/agents/${scope.id}/messages` : `/rooms/${scope.id}/messages`;
   const { state, loaded, setError: setStreamError } = useStream(path);
+  const me = useMe();
+  const { reach: agents, detail, shared } = useReach(own, room);
   const mentions = useMentions(agents);
   const commands = useCommands(useSkills(useMemo(
-    () => (agent ? [agent.agent_id] : agents.filter((item) => item.online).map((item) => item.agent_id)),
-    [agent, agents],
+    // Skills are read from the agent through its owner, so only your own agents offer theirs.
+    () => (agent ? [agent.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
+    [agent, agents, own],
   )));
   mentions.useCaretRestore(text);
   const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
-  const roster = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
+  const roster = useMemo(() => Object.fromEntries(own.map((item) => [item.agent_id, item])), [own]);
+  const faces = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
   const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
   /** Who wrote this, when it was an agent — the card in the stream is about that agent. */
@@ -729,8 +799,11 @@ function TopicList({ scope, agent, room, agents, manage, onOpen, openThreadId, o
   const showing = (message: Message) => Boolean(openThreadId) && message.thread?.thread_id === openThreadId;
   const posts: Post[] = visible.map((message) => ({
     id: message.message_id,
-    author: message.author_type === "user" ? "You" : agent?.name ?? names[message.author_id] ?? message.author_id,
+    author: message.author_type === "user"
+      ? personLabel(message.author_id, message.author_name, me?.user_id)
+      : agent?.name ?? names[message.author_id] ?? "Removed agent",
     agent: wroteIt(message),
+    face: message.author_type === "user" ? undefined : faces[message.author_id],
     time: message.created,
     message,
     text: message.text,
@@ -754,12 +827,17 @@ function TopicList({ scope, agent, room, agents, manage, onOpen, openThreadId, o
         </>} />
     : <ChatHeader
         title={room?.name ?? "Room"} hash
-        topic={<>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
+        badge={shared ? <Badge tone="accent" title="Shared with your organization">Shared</Badge> : undefined}
+        topic={shared
+          ? <>{plural(detail?.members.length ?? room?.member_count ?? 1, "member")} · {plural(agents.length, "agent")} <span className="dim">· everyone here can read every conversation</span></>
+          : <>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
         actions={<>
           <ChatSearch value={find} setValue={setFind} label="conversations" />
+          {shared && onPeople && <button className="btn-secondary btn-sm" onClick={onPeople}><Icon name="agents" /> People &amp; agents</button>}
           {/* Behind a menu, and only where it is possible: the default room is recreated
-              the moment it is missing, so it cannot meaningfully be deleted. */}
-          {onDeleteRoom && !room?.is_default && <OverflowMenu label={`More actions for ${room?.name ?? "this room"}`}>
+              the moment it is missing, so it cannot meaningfully be deleted. A shared room
+              is its owner's or an admin's to delete. */}
+          {onDeleteRoom && !room?.is_default && (!shared || detail?.can_manage) && <OverflowMenu label={`More actions for ${room?.name ?? "this room"}`}>
             <MenuItem icon="trash" danger onClick={onDeleteRoom}>Delete room…</MenuItem>
           </OverflowMenu>}
         </>} />;
@@ -774,7 +852,9 @@ function TopicList({ scope, agent, room, agents, manage, onOpen, openThreadId, o
             {agent ? <AgentAvatar agent={agent} size="lg" /> : null}
             <b>{agent ? agent.name : "No conversations yet"}</b>
             <span className="muted small">
-              {agent?.description || (scope.kind === "room" ? "Mention @all or an agent by name to put it to work." : "")}
+              {agent?.description || (scope.kind !== "room" ? ""
+                : shared && !agents.length ? "No agents in this room yet. Open People & agents to add one of yours."
+                : "Mention @all or an agent by name to put it to work.")}
             </span>
             <span className="muted small">
               Everything you send starts a conversation of its own, and every reply stays inside it.
@@ -829,8 +909,10 @@ function WatchChip({ agentId, watch, onStop }: { agentId: string; watch: FollowU
  * This is a thread — its id is the conversation id the agent keys its Pi session on —
  * so what is on screen is exactly what that session remembers.
  */
-function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
+function TopicView({ threadId, agent, room, agents: own, back, action, manage, panel }: {
   threadId: string; agent?: Agent; agents: Agent[]; back: () => void; action?: ReactNode;
+  /** The room this conversation is in, when it is a room's. */
+  room?: Room;
   manage?: (agentId: string) => void;
   /** Open beside the list rather than over it: closing it is a dismissal, not a way back. */
   panel?: boolean;
@@ -845,27 +927,36 @@ function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
   const { state, setState, loaded, error, setError } = useStream(`/threads/${threadId}/messages`);
   // Which agent this belongs to, from the caller or from the thread itself — a deep link
   // opens a conversation before the roster has loaded, and the thread already knows.
-  const owner = agent ?? agents.find((item) => item.agent_id === state.thread?.agent_id);
+  const owner = agent ?? own.find((item) => item.agent_id === state.thread?.agent_id);
+  const me = useMe();
+  const roomId = room?.room_id ?? state.thread?.room_id ?? undefined;
+  const { reach: agents } = useReach(own, room);
   const mentions = useMentions(agents);
   const commands = useCommands(useSkills(useMemo(
-    () => (owner ? [owner.agent_id] : agents.filter((item) => item.online).map((item) => item.agent_id)),
-    [owner?.agent_id, agents],
+    // Skills are read from the agent through its owner, so only your own agents offer theirs.
+    () => (owner ? [owner.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
+    [owner?.agent_id, agents, own],
   )));
   mentions.useCaretRestore(text);
   const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
-  const roster = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
+  const roster = useMemo(() => Object.fromEntries(own.map((item) => [item.agent_id, item])), [own]);
+  const faces = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
   const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
 
-  // A direct conversation streams its reply as it is written: the event feed is the
-  // only thing carrying a reply before it is finished and recorded as a message. It is
-  // keyed by conversation id, which for a topic is the thread's own id.
+  // A reply streams as it is written: the event feed is the only thing carrying a reply
+  // before it is finished and recorded as a message. It is keyed by conversation id,
+  // which for a topic is the thread's own id. A direct conversation reads its agent's
+  // feed; a room's reads the room's, which answers for every agent in it — including
+  // agents whose own feed only their owner may read.
   useEffect(() => {
-    if (!owner) return;
+    if (!owner && !roomId) return;
     let live = true;
     // Only this conversation's events: the feed holds every conversation the agent has
     // had, and asking for the whole tail four times a second to read one reply is what
     // made opening a busy agent slow.
-    const feed = `/agents/${owner.agent_id}/events?limit=200&conversation_id=${encodeURIComponent(threadId)}`;
+    const feed = owner
+      ? `/agents/${owner.agent_id}/events?limit=200&conversation_id=${encodeURIComponent(threadId)}`
+      : `/rooms/${roomId}/events?limit=200&conversation_id=${encodeURIComponent(threadId)}`;
     let last = "";
     const refresh = () => api.get<{items: any[]}>(feed)
       .then((result) => {
@@ -883,7 +974,7 @@ function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
     const wake = () => { if (!document.hidden) refresh(); };
     document.addEventListener("visibilitychange", wake);
     return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
-  }, [owner?.agent_id, threadId]);
+  }, [owner?.agent_id, roomId, threadId]);
 
   // Re-read when the conversation moves: arming one, and the wake that ends it, both
   // arrive as messages. That is enough to keep the chip honest without a poll of its own.
@@ -921,10 +1012,13 @@ function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
     } catch (exception) { setError(exception); }
   }
 
-  const author = (message: Message) => message.author_type === "user" ? "You" : owner?.name ?? names[message.author_id] ?? message.author_id;
+  const author = (message: Message) => message.author_type === "user"
+    ? personLabel(message.author_id, message.author_name, me?.user_id)
+    : owner?.name ?? names[message.author_id] ?? "Removed agent";
   /** Who wrote this, when it was an agent — the card in the stream is about that agent. */
   const wroteIt = (message: Message) =>
     message.author_type === "user" ? undefined : roster[message.author_id] ?? owner;
+  const faceOf = (message: Message) => message.author_type === "user" ? undefined : faces[message.author_id];
   const needle = find.trim().toLowerCase();
   const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
   const posts: Post[] = [
@@ -932,23 +1026,26 @@ function TopicView({ threadId, agent, agents, back, action, manage, panel }: {
       id: state.parent.message_id,
       author: author(state.parent),
       agent: wroteIt(state.parent),
+      face: faceOf(state.parent),
       time: state.parent.created,
       message: state.parent,
       text: state.parent.text,
       body: <MessageBody message={state.parent} mentions={mentionNames} />,
     }] : []),
     ...visible.map((message) => ({
-      id: message.message_id, author: author(message), agent: wroteIt(message),
+      id: message.message_id, author: author(message), agent: wroteIt(message), face: faceOf(message),
       time: message.created, message, text: message.text,
       body: <MessageBody message={message} mentions={mentionNames} />,
     })),
   ];
-  const live = turns.find((turn) => turn.status === "running");
-  if (live && !needle) {
+  // Every reply still being written — in a room, several agents can be answering at once.
+  for (const live of needle ? [] : turns.filter((turn) => turn.status === "running")) {
+    const speaker = owner ?? (live.agent_id ? roster[live.agent_id] : undefined);
     posts.push({
       id: `${live.delivery_id}-live`,
-      author: owner?.name ?? "Agent",
-      agent: owner,
+      author: owner?.name ?? (live.agent_id ? names[live.agent_id] : undefined) ?? "Agent",
+      agent: speaker,
+      face: speaker ? undefined : live.agent_id ? faces[live.agent_id] : undefined,
       time: live.created,
       body: <div className="chat-text">{live.answer
         ? <Markdown text={live.answer} mentions={mentionNames} />
@@ -1034,19 +1131,26 @@ function Unread({ count }: { count: number }) {
 }
 
 /** Naming a new room, in the shared dialog rather than a browser prompt. */
-function NewRoomDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (name: string) => Promise<void> }) {
+function NewRoomDialog({ onClose, onCreate, orgName }: {
+  onClose: () => void; onCreate: (name: string, shared: boolean) => Promise<void>;
+  /** The organization a room can be shared with, when the person is in one. */
+  orgName?: string;
+}) {
   const [name, setName] = useState("");
+  const [shared, setShared] = useState(Boolean(orgName));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   async function create() {
     if (!name.trim()) return;
     setBusy(true);
-    try { await onCreate(name.trim()); }
+    try { await onCreate(name.trim(), shared); }
     catch (exception) { setError(exception); setBusy(false); }
   }
   return <Modal
     title="New room"
-    description="A shared conversation every agent in the account can be called into."
+    description={shared
+      ? `A room shared with ${orgName}: invite people into it, and each of you brings in your own agents.`
+      : "A conversation of your own, that every one of your agents can be called into."}
     onClose={onClose}
     footer={<>
       <button className="btn-secondary" onClick={onClose}>Cancel</button>
@@ -1058,6 +1162,12 @@ function NewRoomDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (
       <input value={name} autoFocus placeholder="release-train" onChange={(event) => setName(event.target.value)}
         onKeyDown={(event) => { if (event.key === "Enter" && name.trim()) void create(); }} />
     </Field>
+    {orgName && <Field label="Who is in it">
+      <div className="stack">
+        <label className="check-field"><input type="radio" name="room-kind" checked={shared} onChange={() => setShared(true)} /><span>Shared with <b>{orgName}</b></span></label>
+        <label className="check-field"><input type="radio" name="room-kind" checked={!shared} onChange={() => setShared(false)} /><span>Just me</span></label>
+      </div>
+    </Field>}
   </Modal>;
 }
 
@@ -1308,10 +1418,17 @@ function ThreadResizer({ width, drag, nudge, commit }: {
  * @param open Where to land, for a link from elsewhere in the app — a scheduled run's
  *   report is on its agent's stream, and the conversation that resumes it hangs off that.
  */
-export function Chat({ manage, open }: { manage: (agentId: string) => void; open?: { agentId: string; threadId?: string } }) {
+export function Chat({ manage, open }: {
+  manage: (agentId: string) => void;
+  open?: { agentId?: string; roomId?: string; threadId?: string };
+}) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [target, setTarget] = useState<ChatTarget | null>(open ? { kind: "agent", id: open.agentId } : null);
+  const [target, setTarget] = useState<ChatTarget | null>(
+    open?.roomId ? { kind: "room", id: open.roomId } : open?.agentId ? { kind: "agent", id: open.agentId } : null,
+  );
+  const [org, setOrg] = useState<MyOrg | null>(null);
+  const [people, setPeople] = useState("");
   const [topic, setTopic] = useState(open?.threadId ?? "");
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
@@ -1328,6 +1445,8 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
   const toast = useToast();
   const confirm = useConfirm(setError);
   const polled = useRef({ rooms: "", agents: "", activity: "" });
+  // Only whether a new room can be shared, and with whom; read once, not polled.
+  useEffect(() => { api.get<MyOrg>("/org").then(setOrg).catch(() => setOrg(null)); }, []);
   useEffect(() => {
     let live = true;
     const load = () => Promise.all([
@@ -1394,6 +1513,17 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
     setTopic("");
   }
 
+  /** Stop showing a room that was deleted or left, and land somewhere that still exists. */
+  function forgetRoom(room: Room) {
+    setRooms((current) => current.filter((item) => item.room_id !== room.room_id));
+    setTopic("");
+    setTarget((current) => {
+      if (!(current?.kind === "room" && current.id === room.room_id)) return current;
+      const next = rooms.find((item) => item.is_default) ?? rooms.find((item) => item.room_id !== room.room_id);
+      return next ? { kind: "room", id: next.room_id } : null;
+    });
+  }
+
   /** Delete a room, everything said in it, and every conversation opened inside it. */
   function deleteRoom(room: Room) {
     confirm.ask({
@@ -1421,8 +1551,8 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
     });
   }
 
-  async function createRoom(name: string) {
-    const created = await api.post<Room>("/rooms", { name });
+  async function createRoom(name: string, shared: boolean) {
+    const created = await api.post<Room>("/rooms", { name, shared });
     setRooms((current) => [...current, created]);
     choose({ kind: "room", id: created.room_id });
     setCreating(false);
@@ -1442,6 +1572,7 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
     key={topic}
     threadId={topic}
     agent={activeAgent ?? undefined}
+    room={activeRoom ?? undefined}
     agents={agents}
     back={() => setTopic("")}
     manage={manage}
@@ -1471,7 +1602,11 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
           <span>Rooms</span>
           <IconButton icon="plus" label="New room" onClick={() => setCreating(true)} className="btn-sm" />
         </div>
-        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => choose({ kind: "room", id: item.room_id })}><span className="hash">#</span><span className="label">{item.name}</span><Unread count={unread(`room:${item.room_id}`)} /></button>)}
+        {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => choose({ kind: "room", id: item.room_id })}>
+          <span className="hash">#</span><span className="label">{item.name}</span>
+          {item.org_id && <span className="rail-shared" title={`Shared · ${plural(item.member_count ?? 1, "member")}`} aria-label="Shared with your organization"><Icon name="agents" /></span>}
+          <Unread count={unread(`room:${item.room_id}`)} />
+        </button>)}
         {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}
         <div className="rail-heading"><span>Direct messages</span><span className="count">{shownAgents.length}</span></div>
         {shownAgents.map((item) => <AgentRailItem
@@ -1498,6 +1633,7 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
               onOpen={setTopic}
               openThreadId={aside ? topic : undefined}
               onDeleteRoom={activeRoom ? () => deleteRoom(activeRoom) : undefined}
+              onPeople={activeRoom?.org_id ? () => setPeople(activeRoom.room_id) : undefined}
             />
         : topic
           ? conversation(false)
@@ -1518,7 +1654,21 @@ export function Chat({ manage, open }: { manage: (agentId: string) => void; open
         {conversation(true)}
       </>}
     </div>
-    {creating && <NewRoomDialog onClose={() => setCreating(false)} onCreate={createRoom} />}
+    {creating && <NewRoomDialog onClose={() => setCreating(false)} onCreate={createRoom}
+      orgName={isActiveMember(org) ? org!.org!.name : undefined} />}
+    {people && <RoomPeople
+      roomId={people}
+      ownAgents={agents}
+      onClose={() => setPeople("")}
+      changed={(detail) => setRooms((current) => current.map((item) => item.room_id === detail.room_id
+        ? { ...item, member_count: detail.member_count, agent_ids: detail.agent_ids }
+        : item))}
+      left={() => {
+        const room = rooms.find((item) => item.room_id === people);
+        setPeople("");
+        if (room) { forgetRoom(room); toast(<>You left <b>#{room.name}</b></>); }
+      }}
+    />}
     {confirm.dialog}
   </section>;
 }
@@ -2178,6 +2328,7 @@ const AGENT_SECTIONS: [string, string, IconName][] = [
   ["overview", "Profile", "user"],
   ["monitor", "Monitor", "pulse"],
   ["resources", "Resources", "stack"],
+  ["activity", "Activity", "signal"],
   ["schedule", "Schedule", "calendar"],
   ["memory", "Memory", "book"],
   ["models", "Models", "spark"],
@@ -2203,6 +2354,7 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
   const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} />
     : active === "monitor" ? <AgentMonitor agent={agent} />
     : active === "resources" ? <AgentResources agent={agent} />
+    : active === "activity" ? <AgentActivity agentId={agent.agent_id} open={(roomId, threadId) => navigate(`chat/room/${roomId}${threadId ? `/${threadId}` : ""}`)} />
     : active === "schedule" ? <AgentSchedule agent={agent} resume={(threadId) => navigate(`chat/${agent.agent_id}/${threadId}`)} />
     : active === "memory" ? <AgentMemory agent={agent} />
     : active === "models" ? <AgentModels agent={agent} />
@@ -3349,6 +3501,7 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
  */
 function Account() {
   const [me, setMe] = useState<any>(null);
+  const [naming, setNaming] = useState<string | null>(null);
   const [keys, setKeys] = useState<AgentKey[]>([]);
   const [keyName, setKeyName] = useState("agent-registration");
   const [rawKey, setRawKey] = useState("");
@@ -3381,6 +3534,13 @@ function Account() {
     } catch (exception) { setError(exception); }
     finally { setBusy(false); }
   }
+  async function rename() {
+    if (!naming?.trim()) return;
+    try {
+      setMe(await api.patch<any>("/users/me", { display_name: naming.trim() }));
+      forgetMe(); setNaming(null); toast("Name updated");
+    } catch (exception) { setError(exception); }
+  }
   function revoke(item: AgentKey) {
     confirm.ask({
       title: "Revoke registration key?",
@@ -3406,6 +3566,13 @@ function Account() {
     <Card>
       <SectionHeader title="Account details" />
       {me ? <div className="detail-grid">
+        <Detail label="Name">{naming === null
+          ? <span className="row"><span className="ellipsis">{me.display_name}</span><button className="btn-ghost btn-sm" onClick={() => setNaming(me.display_name)}>Change</button></span>
+          : <span className="row">
+              <input value={naming} maxLength={80} aria-label="Your name" autoFocus onChange={(event) => setNaming(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") void rename(); if (event.key === "Escape") setNaming(null); }} />
+              <button className="btn-primary btn-sm" onClick={() => void rename()} disabled={!naming.trim()}>Save</button>
+            </span>}</Detail>
         <Detail label="Email"><span className="ellipsis" title={me.email}>{me.email}</span></Detail>
         <Detail label="User ID"><CopyableId value={me.user_id} label="user ID" /></Detail>
         <Detail label="Member since"><span title={exactTime(me.created)}>{formatDay(me.created)}</span></Detail>
@@ -3490,6 +3657,7 @@ const NAV: [string, string, IconName][] = [
   ["chat", "Chat", "chat"],
   ["state", "Resources", "stack"],
   ["schedule", "Schedule", "calendar"],
+  ["organization", "Organization", "org"],
   ["account", "Account", "user"],
 ];
 
@@ -3506,27 +3674,35 @@ function App() {
   if (!authenticated) return <Login ready={() => setAuthenticated(true)} />;
 
   const agentRoute = /^agents\/([^/]+)\/([^/]+)$/.exec(page);
-  // A deep link into one conversation, and optionally one thread inside it.
-  const chatRoute = /^chat\/([^/]+)(?:\/([^/]+))?$/.exec(page);
+  // A deep link into one conversation, and optionally one thread inside it. A room's is
+  // read first: `chat/room/{id}` would otherwise read as an agent called "room".
+  const roomRoute = /^chat\/room\/([^/]+)(?:\/([^/]+))?$/.exec(page);
+  const chatRoute = roomRoute ? null : /^chat\/([^/]+)(?:\/([^/]+))?$/.exec(page);
+  // Where an invite link lands, after signing in if that was needed first.
+  const joinRoute = /^join\/(.+)$/.exec(page);
   const manage = (agentId: string) => navigate(`agents/${agentId}/overview`);
   const pages: Record<string, JSX.Element> = {
     fleet: <Fleet manage={manage} chat={(agentId) => navigate(`chat/${agentId}`)} />,
     chat: <Chat manage={manage} />,
     state: <Resources />,
     schedule: <AccountSchedule manage={(agentId) => navigate(`agents/${agentId}/schedule`)} resume={(agentId, threadId) => navigate(`chat/${agentId}/${threadId}`)} />,
+    organization: <Organization />,
     account: <Account />,
   };
   const content = agentRoute ? <AgentPage agentId={agentRoute[1]} section={agentRoute[2]} navigate={navigate} />
     // Keyed by the route so following a second link re-opens the panel rather than
     // leaving the first thread on screen.
     : chatRoute ? <Chat key={page} manage={manage} open={{ agentId: chatRoute[1], threadId: chatRoute[2] }} />
+    : roomRoute ? <Chat key={page} manage={manage} open={{ roomId: roomRoute[1], threadId: roomRoute[2] }} />
+    : joinRoute ? <JoinOrganization code={decodeURIComponent(joinRoute[1])} done={() => navigate("organization")} />
     : pages[page] ?? pages.fleet;
 
   return <div className="app">
     <nav className="sidebar" aria-label="Sections">
       <div className="brand">zi<span>dane</span></div>
       {NAV.map(([key, label, icon]) => {
-        const active = page === key || (key === "fleet" && Boolean(agentRoute)) || (key === "chat" && Boolean(chatRoute));
+        const active = page === key || (key === "fleet" && Boolean(agentRoute)) || (key === "chat" && Boolean(chatRoute || roomRoute))
+          || (key === "organization" && Boolean(joinRoute));
         return <button
           key={key}
           className={`nav-link ${active ? "active" : ""}`}
@@ -3536,7 +3712,7 @@ function App() {
       })}
       <div className="sidebar-footer">
         <ThemeToggle theme={theme} onChange={setTheme} />
-        <button onClick={() => logout().then(() => setAuthenticated(false))}><Icon name="back" />Sign out</button>
+        <button onClick={() => logout().then(() => { forgetMe(); setAuthenticated(false); })}><Icon name="back" />Sign out</button>
       </div>
     </nav>
     <main className="main">{content}</main>

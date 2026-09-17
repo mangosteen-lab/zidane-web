@@ -2,7 +2,11 @@
  * Direct-chat transcript, rebuilt from the agent events the control plane stores.
  */
 
-export type Turn = { delivery_id: string; prompt: string; answer: string; status: string; error?: string; created: number };
+export type Turn = {
+  delivery_id: string; prompt: string; answer: string; status: string; error?: string; created: number;
+  /** Which agent is answering, where the feed mixes several — a room's does. */
+  agent_id?: string;
+};
 
 /**
  * Rebuild the conversation from the agent's stored events on every poll.
@@ -34,6 +38,7 @@ export function conversationFromEvents(events: any[], conversationId?: string): 
     } else if (event.type === "BUSY" && turns.has(id)) {
       turns.get(id)!.status = "busy";
     }
+    if (event.agent_id && turns.has(id)) turns.get(id)!.agent_id = String(event.agent_id);
   }
   return [...turns.values()].sort((left, right) => left.created - right.created);
 }

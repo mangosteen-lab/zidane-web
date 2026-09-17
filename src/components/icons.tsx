@@ -83,6 +83,10 @@ const PATHS: Record<string, ReactNode> = {
     <path d="M8 7.3v4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     <circle cx="8" cy="4.9" r="0.85" fill="currentColor" />
   </>,
+  org: <>
+    <rect x="3" y="2.2" width="7" height="11.6" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M10 6.4h2a1.2 1.2 0 0 1 1.2 1.2v6.2M1.8 13.8h12.4M5.4 5h2.2M5.4 7.8h2.2M5.4 10.6h2.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </>,
   user: <>
     <circle cx="8" cy="5.6" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
     <path d="M2.6 14c0-2.7 2.4-4.4 5.4-4.4s5.4 1.7 5.4 4.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />

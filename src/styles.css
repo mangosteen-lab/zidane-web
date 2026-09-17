@@ -1665,3 +1665,14 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
 .watch-chip .icon { width: 13px; height: 13px; }
 .watch-chip .btn-link { color: inherit; font-size: inherit; text-decoration: underline; opacity: 0.85; }
 .watch-chip .btn-link:hover:not(:disabled) { opacity: 1; }
+
+/* ------------------------------------------------------- shared rooms */
+
+/* A room shared with the organization, marked in the rail beside its name. */
+.rail-item .rail-shared { flex: none; display: inline-flex; color: var(--muted); }
+.rail-item .rail-shared svg { width: 14px; height: 14px; }
+
+/* The people and agents in a shared room: one line each, the action at the far end. */
+.people-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.people-list li { flex-wrap: nowrap; min-height: 32px; }
+.people-list li b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

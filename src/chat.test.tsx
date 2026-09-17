@@ -24,6 +24,18 @@ const TOPIC = {
   title: "fix the flaky search test", status: "live", reply_count: 1,
   last_activity: 1_760_000_100, created: 1_760_000_000,
 };
+const SHARED_ROOM = {
+  room_id: "r3", name: "launch", is_default: false, org_id: "o1", owner_id: "u2",
+  member_count: 2, agent_ids: ["b1"], created: 1, can_manage: false,
+  members: [
+    { user_id: "u2", display_name: "Bob", is_owner: true },
+    { user_id: "u1", display_name: "Ada", is_owner: false },
+  ],
+  agents: [{
+    agent_id: "b1", name: "reviewer", description: "Bob's reviewer", icon: null, online: true,
+    owner: { user_id: "u2", display_name: "Bob" }, added_by: "u2",
+  }],
+};
 const OPENING = {
   message_id: "m1", author_type: "user", author_id: "u1",
   text: "fix the flaky search test", created: 1_760_000_000, thread: TOPIC,
@@ -52,7 +64,15 @@ describe("Chat", () => {
       if (path === "/rooms") return { items: [
         { room_id: "r1", name: "all agents", is_default: true },
         { room_id: "r2", name: "release-train", is_default: false },
+        { room_id: "r3", name: "launch", is_default: false, org_id: "o1", owner_id: "u2", member_count: 2, agent_ids: ["b1"] },
       ] };
+      if (path === "/users/me") return { user_id: "u1", email: "ada@example.test", display_name: "Ada", created: 1 };
+      if (path === "/org") return { org: { org_id: "o1", name: "Mangosteen", created: 1 }, membership: { role: "member", status: "active", created: 1 } };
+      if (path === "/org/members") return { items: [] };
+      if (path === "/rooms/r3") return SHARED_ROOM;
+      if (path === "/rooms/r3/messages") return { items: [
+        { message_id: "m9", author_type: "user", author_id: "u2", author_name: "Bob", text: "@reviewer look at the launch checklist", created: 1_760_000_000 },
+      ], working: [] };
       if (path === "/agents") return { items: [{ ...AGENT, working }] };
       if (path === "/chat/activity") return { rooms: [], agents: [] };
       if (path === "/agents/a1/messages") return { items: [OPENING], pending: [] };
@@ -306,6 +326,33 @@ describe("Chat", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("in a shared room, names who wrote what and mentions only the agents added to it", async () => {
+    await mount({ open: { roomId: "r3" } });
+    expect(host.querySelector(".rail-shared")).not.toBeNull();
+    expect(host.textContent).toContain("Shared");
+    expect(host.textContent).toContain("2 members · 1 agent");
+    // Somebody else wrote this, so it is theirs and not "You".
+    expect([...host.querySelectorAll(".chat-author")].map((node) => node.textContent)).toEqual(["Bob"]);
+    // Only the room's owner or an admin may delete it.
+    expect([...host.querySelectorAll("button")].some((node) => node.getAttribute("aria-haspopup") === "menu")).toBe(false);
+
+    const box = await type("@");
+    await act(async () => {
+      box.setSelectionRange(1, 1);
+      box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // Bob's agent is in the room; Ada's own jeff was never added, so it is not offered.
+    expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["@all", "@reviewer"]);
+
+    await click(button("People & agents"));
+    const dialog = host.ownerDocument.body.querySelector(".modal")!;
+    expect(dialog.textContent).toContain("Bob");
+    expect(dialog.textContent).toContain("@reviewer");
+    expect(dialog.textContent).toContain("Bob's");
+    // Ada can bring in her own agent, and nobody else's.
+    expect([...dialog.querySelectorAll("option")].map((node) => node.textContent)).toContain("jeff");
   });
 
   it("keeps the two sigils apart: a dollar offers skills, never a built-in", async () => {

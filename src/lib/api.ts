@@ -191,11 +191,11 @@ export async function login(email: string, password: string) {
 }
 
 /** Create a user account and sign in with its email address. */
-export async function signup(email: string, password: string) {
+export async function signup(email: string, password: string, displayName = "") {
   const response = await fetch(`${BASE}/auth/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, display_name: displayName }),
   });
   if (!response.ok) throw await parseError(response);
   const data = await response.json();
