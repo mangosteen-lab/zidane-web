@@ -11,7 +11,7 @@ import { api } from "../lib/api";
 import { AgentAvatar } from "../lib/agentIcon";
 import { exactTime, formatAgo, formatDay, formatStamp, plural } from "../lib/format";
 import {
-  ActivityItem, MyOrg, OrgInvite, OrgMember, RoomDetail, inviteLink, isActiveMember, useMe,
+  ActivityItem, MyOrg, OrgInvite, OrgMember, RoomDetail, inviteCode, inviteLink, isActiveMember, useMe,
 } from "../lib/org";
 import { CopyButton, MenuItem, OverflowMenu } from "./controls";
 import { Icon } from "./icons";
@@ -49,6 +49,7 @@ export function Organization() {
 
 function FoundOrganization({ created }: { created: () => void }) {
   const [name, setName] = useState("");
+  const [invite, setInvite] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
@@ -62,6 +63,9 @@ function FoundOrganization({ created }: { created: () => void }) {
     } catch (exception) { setError(exception); }
     finally { setBusy(false); }
   }
+  // The hash router owns where the invite is read; this only puts the code in front of it.
+  function open() { location.hash = `join/${encodeURIComponent(inviteCode(invite))}`; }
+
   return <Card>
     <SectionHeader
       title="You are not in an organization"
@@ -75,6 +79,14 @@ function FoundOrganization({ created }: { created: () => void }) {
       <button className="btn-primary" onClick={() => void create()} disabled={busy || !name.trim()}>
         {busy ? "Creating…" : "Create organization"}
       </button>
+    </div>
+    <hr />
+    <p className="muted small">Been sent an invite? Open the link, or paste it here — the code alone works too, if the link came through mangled.</p>
+    <div className="row">
+      <input value={invite} placeholder="Invite link or code" aria-label="Invite link or code"
+        onChange={(event) => setInvite(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Enter" && inviteCode(invite)) open(); }} />
+      <button className="btn-secondary" onClick={open} disabled={!inviteCode(invite)}>Open invite</button>
     </div>
   </Card>;
 }
@@ -120,7 +132,12 @@ function OrganizationAdmin({ mine, changed }: { mine: MyOrg; changed: () => void
       setInvites(inviteResult.items);
     } catch (exception) { setError(exception); }
   }
-  useEffect(() => { void load(); }, [admin]);
+  // Requests arrive while an admin is looking at this page; nothing else would say so.
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, 10_000);
+    return () => clearInterval(timer);
+  }, [admin]);
 
   async function act(run: () => Promise<unknown>, done: string) {
     try { setError(null); await run(); toast(done); await load(); }
@@ -234,6 +251,15 @@ function OrganizationAdmin({ mine, changed }: { mine: MyOrg; changed: () => void
         <code className="mono secret">{inviteLink(code)}</code>
         <CopyButton value={inviteLink(code)} label="invite link" text="Copy link" size="md" />
       </div>
+      <p className="muted small">
+        The link points at this console's own address, so use one the other person can
+        reach. If it will not copy, select it and press Ctrl/Cmd+C — or send them the code
+        on its own, which they can paste on their Organization page.
+      </p>
+      <div className="secret-row">
+        <code className="mono secret">{code}</code>
+        <CopyButton value={code} label="invite code" text="Copy code" size="md" />
+      </div>
       <Banner tone="warn">This link is shown once. Revoke it here if it reaches the wrong person.</Banner>
     </Modal>}
     {confirm.dialog}
@@ -261,7 +287,8 @@ export function JoinOrganization({ code, done }: { code: string; done: () => voi
   return <section className="page">
     <PageHeader title="Join an organization" />
     <Card>
-      {error ? <EmptyState icon="warn" title="This invite cannot be used" blurb={errorMessage(error)}
+      {error ? <EmptyState icon="warn" title="This invite cannot be used"
+          blurb={<>{errorMessage(error)} A link that was retyped or cut short will not work — ask for a fresh one.</>}
           action={<button className="btn-secondary btn-sm" onClick={done}>Go to your organization</button>} />
         : !org || !mine ? <Spinner label="Reading the invite" />
         : mine.membership?.status === "pending" && !elsewhere ? <EmptyState icon="clock" title={<>Request sent to {org.name}</>}

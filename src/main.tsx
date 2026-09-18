@@ -3661,7 +3661,7 @@ const NAV: [string, string, IconName][] = [
   ["account", "Account", "user"],
 ];
 
-function App() {
+export function App() {
   const [authenticated, setAuthenticated] = useState(isAuthenticated());
   const [theme, setTheme] = useTheme();
   const [page, setPage] = useState(() => location.hash.replace(/^#\/?/, "") || "fleet");

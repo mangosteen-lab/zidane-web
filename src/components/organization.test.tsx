@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
-import { forgetMe, inviteLink, personLabel } from "../lib/org";
+import { forgetMe, inviteCode, inviteLink, personLabel } from "../lib/org";
 import { AgentActivity, JoinOrganization, Organization } from "./organization";
 import { ToastProvider } from "./toast";
 
@@ -128,6 +128,16 @@ describe("organization screens", () => {
     expect(opens.length).toBe(1);
     await click(opens[0]);
     expect(opened).toEqual([["r3", "t9"]]);
+  });
+});
+
+describe("inviteCode", () => {
+  it("takes the code out of a link, however it arrived", () => {
+    expect(inviteCode(inviteLink("abc-_09", { origin: "http://box:17000", pathname: "/" }))).toBe("abc-_09");
+    expect(inviteCode("  abc-_09 ")).toBe("abc-_09");
+    // As chat and mail hand it over: wrapped, or with a sentence's full stop on the end.
+    expect(inviteCode("<http://box:17000/#join/abc-_09>")).toBe("abc-_09");
+    expect(inviteCode("http://box:17000/#join/abc-_09.")).toBe("abc-_09");
   });
 });
 

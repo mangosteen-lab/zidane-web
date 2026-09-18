@@ -4,13 +4,42 @@ import { Spinner } from "./ui";
 import { useToast } from "./toast";
 
 /**
+ * Put a value on the clipboard, by whichever route this browser allows.
+ *
+ * `navigator.clipboard` exists only on a secure origin, so over plain HTTP — which is
+ * how this console is served on a LAN — it is simply not there, and the promise route
+ * cannot work at all. The old `execCommand` is the fallback: a selection is made in an
+ * off-screen textarea and copied from it. Reports whether it actually worked, because a
+ * silent failure here is worse than none: the caller says "Copied" over a clipboard that
+ * still holds something else, and what gets pasted is whatever was there before.
+ */
+async function writeClipboard(value: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); return true; }
+  } catch { /* fall through to the selection route */ }
+  try {
+    const box = document.createElement("textarea");
+    box.value = value;
+    // Off-screen rather than hidden: a display:none element cannot hold a selection.
+    box.setAttribute("readonly", "");
+    box.style.cssText = "position:fixed;top:0;left:-9999px;opacity:0";
+    document.body.appendChild(box);
+    box.select();
+    box.setSelectionRange(0, value.length);
+    const done = document.execCommand("copy");
+    box.remove();
+    return done;
+  } catch { return false; }
+}
+
+/**
  * Copy to the clipboard, and remember for a moment that it worked.
  *
  * Shared by every copy control: a button that gives nothing back leaves you pressing it
- * twice to be sure. A refused clipboard is not worth an error banner — the value is on
- * screen anyway — so it simply does not report success.
+ * twice to be sure. `copy` resolves to whether the value reached the clipboard, so a
+ * caller can say what actually happened rather than assuming.
  */
-export function useCopy(): { copied: boolean; copy: (value: string) => Promise<void> } {
+export function useCopy(): { copied: boolean; copy: (value: string) => Promise<boolean> } {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -20,7 +49,9 @@ export function useCopy(): { copied: boolean; copy: (value: string) => Promise<v
   return {
     copied,
     copy: async (value: string) => {
-      try { await navigator.clipboard.writeText(value); setCopied(true); } catch { /* ignore */ }
+      const done = await writeClipboard(value);
+      if (done) setCopied(true);
+      return done;
     },
   };
 }
@@ -40,7 +71,9 @@ export function CopyButton({ value, label, text, size = "sm" }: {
   return <button
     type="button"
     className={`btn-ghost${size === "sm" ? " btn-sm" : ""} copy-button${copied ? " copied" : ""}${text ? "" : " btn-icon"}`}
-    onClick={() => void copy(value).then(() => toast("Copied"))}
+    onClick={() => void copy(value).then((done) => toast(done
+      ? "Copied"
+      : "This browser will not let the page copy — select the text and press Ctrl/Cmd+C."))}
     title={copied ? "Copied" : `Copy ${label}`}
     aria-label={`Copy ${label}`}
   >

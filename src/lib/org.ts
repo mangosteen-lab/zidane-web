@@ -48,6 +48,19 @@ export function inviteLink(code: string, where: Pick<Location, "origin" | "pathn
   return `${where.origin}${where.pathname}#join/${encodeURIComponent(code)}`;
 }
 
+/**
+ * The code inside whatever somebody pasted: a whole invite link, or the code alone.
+ *
+ * A link that travelled through chat or mail comes back wrapped in angle brackets, with
+ * a trailing full stop, or as just the tail somebody retyped — so the code is taken from
+ * the last `join/` segment and stripped of anything that is not part of one.
+ */
+export function inviteCode(input: string): string {
+  const text = input.trim().replace(/^[<(\[]+|[>)\].,;'"]+$/g, "");
+  const tail = text.includes("join/") ? text.slice(text.lastIndexOf("join/") + 5) : text;
+  try { return decodeURIComponent(tail).trim(); } catch { return tail.trim(); }
+}
+
 /** Whether somebody is fully in an organization, rather than outside it or waiting. */
 export function isActiveMember(mine: MyOrg | null): boolean {
   return Boolean(mine?.org && mine.membership?.status === "active");
