@@ -26,6 +26,7 @@ import {
 import { DEFAULT_SCOPE, type Scope, toggleAgent } from "../lib/scope";
 import { IconButton } from "./controls";
 import { Icon } from "./icons";
+import { ServiceMark, hasServiceMark } from "./serviceMarks";
 import { Card, EmptyState, ErrorNotice, Field, Modal, PageHeader, SectionHeader, Spinner } from "./ui";
 
 type PickableAgent = { agent_id: string; name: string; online?: boolean };
@@ -41,9 +42,15 @@ export function ConnectorCard({ template, onPick }: {
   template: ConnectorTemplate;
   onPick: (template: ConnectorTemplate) => void;
 }) {
+  const mark = hasServiceMark(template.template);
   return <button type="button" className="connector-card" onClick={() => onPick(template)}>
-    <span className="connector-card-icon" aria-hidden="true">
-      <Icon name={iconFor(template) as never} />
+    {/* The real mark where there is one, so the row is found by silhouette rather than
+        read; the generic set otherwise, so a new connector is never a blank square. */}
+    <span
+      className={`connector-card-icon${mark ? ` has-mark mark-${template.template}` : ""}`}
+      aria-hidden="true"
+    >
+      {mark ? <ServiceMark template={template.template} /> : <Icon name={iconFor(template) as never} />}
     </span>
     <span className="connector-card-text">
       <span className="connector-card-name">{template.title}</span>
@@ -220,7 +227,12 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
 
   return <section className="page">
     <PageHeader
-      title={`Add ${template.title}`}
+      title={<span className="connector-heading">
+        {hasServiceMark(template.template) && <span className={`connector-heading-mark mark-${template.template}`}>
+          <ServiceMark template={template.template} />
+        </span>}
+        Add {template.title}
+      </span>}
       back={{ label: "Resources", onClick: cancel }}
       description={template.description}
       actions={<>

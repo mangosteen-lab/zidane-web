@@ -102,6 +102,12 @@
   --sidebar-border: #223040;
   --sidebar-accent: #14b8a6;
 
+  /* Service marks. Brand constants, not theme colours — but each needs a value that
+     stays legible on a dark surface, which is why they are tokens at all. */
+  --brand-github: #181717;
+  --brand-jira: #0052cc;
+  --brand-confluence: #172b4d;
+
   --log-bg: #0b1220;
   --log-text: #d7dee8;
 
@@ -121,6 +127,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
     color-scheme: dark;
+    --brand-github: #e6edf3; --brand-jira: #579dff; --brand-confluence: #9dbbff;
     --bg: #0b1118;
     --surface: #121a23;
     --surface-2: #1a2430;
@@ -161,6 +168,7 @@
 :root.light { color-scheme: light; }
 
 :root.dark {
+  --brand-github: #e6edf3; --brand-jira: #579dff; --brand-confluence: #9dbbff;
   color-scheme: dark;
   --bg: #0b1118; --surface: #121a23; --surface-2: #1a2430; --surface-3: #223040;
   --text: #e6edf3; --text-strong: #f4f8fb; --muted: #98a5b5;
@@ -745,6 +753,16 @@ table { width: 100%; border-collapse: collapse; }
 .connector-card:hover .connector-card-icon { color: var(--accent); border-color: var(--accent-border); }
 .connector-card-icon svg { width: 18px; height: 18px; }
 
+/*
+ * A real mark keeps its own colour, including on hover: recolouring a logo to the
+ * accent is what makes a picker look like it drew the logos itself. The generic icons
+ * above still tint, because they are ours.
+ */
+.connector-card-icon.has-mark svg { width: 20px; height: 20px; }
+.connector-card-icon.mark-github, .connector-card:hover .connector-card-icon.mark-github { color: var(--brand-github); }
+.connector-card-icon.mark-jira, .connector-card:hover .connector-card-icon.mark-jira { color: var(--brand-jira); }
+.connector-card-icon.mark-confluence, .connector-card:hover .connector-card-icon.mark-confluence { color: var(--brand-confluence); }
+
 /* `min-width: 0` is what stops a long description forcing the row wider than the
    modal — the cause of the horizontal scrollbar. */
 .connector-card-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
@@ -760,6 +778,17 @@ table { width: 100%; border-collapse: collapse; }
 }
 .connector-card-go { flex: none; color: var(--muted); transform: rotate(-90deg); }
 .connector-card:hover .connector-card-go { color: var(--accent); }
+
+/* The mark follows the connector out of the picker: onto its setup page, and into the
+   row it becomes, so the same thing is recognisable in all three places. */
+.connector-heading { display: inline-flex; align-items: center; gap: var(--s2); }
+.connector-heading-mark svg { width: 20px; height: 20px; display: block; }
+.connector-row-name { display: flex; align-items: flex-start; gap: var(--s3); min-width: 0; }
+.connector-row-mark { flex: none; margin-top: 2px; }
+.connector-row-mark svg { width: 16px; height: 16px; display: block; }
+.mark-github { color: var(--brand-github); }
+.mark-jira { color: var(--brand-jira); }
+.mark-confluence { color: var(--brand-confluence); }
 
 @media (max-width: 640px) {
   .modal-backdrop { padding: var(--s3); align-items: stretch; }

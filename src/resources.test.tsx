@@ -179,6 +179,8 @@ describe("Connectors", () => {
     await mount();
     await click(tab("Connectors"));
     expect(host.textContent).toContain("Jira");
+    // A connector added from a template keeps its mark in the list.
+    expect(host.querySelector(".connector-row-mark.mark-jira svg")).not.toBeNull();
     expect(host.textContent).toContain("JIRA_SITE");
     expect(host.textContent).toContain("JIRA_TOKEN");
     // The account says what would run; only an agent can say whether it works.
@@ -204,6 +206,10 @@ describe("Connectors", () => {
     expect(host.querySelector(".connector-picker")).not.toBeNull();
     expect(host.querySelectorAll(".connector-scroll")).toHaveLength(1);
     expect(host.querySelectorAll(".connector-card")).toHaveLength(2);
+
+    // Real marks where a service has one, so a row is found by silhouette.
+    expect(host.querySelector(".connector-card-icon.mark-jira svg")).not.toBeNull();
+    expect(host.querySelector(".connector-card-icon.mark-confluence svg")).not.toBeNull();
 
     // Search filters on the client, and drops the headings while it is running.
     const search = host.querySelector(".connector-search input") as HTMLInputElement;

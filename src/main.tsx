@@ -14,7 +14,8 @@ import {
 } from "./components/ui";
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./components/agentStorage";
-import { ConnectorCatalog, ConnectorFromTemplate } from "./components/connectors";
+import { ConnectorPicker, ConnectorFromTemplate } from "./components/connectors";
+import { ServiceMark, hasServiceMark } from "./components/serviceMarks";
 import type { Connector, ConnectorTemplate } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
@@ -3837,7 +3838,7 @@ export function Resources() {
 
     <ErrorNotice error={error} retry={load} title="Unable to load resources." />
 
-    {pickingTemplate && <ConnectorCatalog
+    {pickingTemplate && <ConnectorPicker
       onPick={(template) => { setPickingTemplate(false); setFromTemplate(template); }}
       onClose={() => setPickingTemplate(false)}
     />}
@@ -3890,12 +3891,18 @@ export function Resources() {
           <thead><tr><th>Name</th><th>Values</th><th>Credentials</th><th>Health check</th><th>Visibility</th><th>Updated</th><th /></tr></thead>
           <tbody>
             {!loaded ? <SkeletonRows columns={7} /> : shownConnectors.map((item) => <tr key={item.connector_id}>
-              <td><ResourceName
-                name={item.title || item.name}
-                secondary={item.title !== item.name ? item.name : undefined}
-                description={item.description}
-                onOpen={() => setViewingConnector(item)}
-              /></td>
+              <td><div className="connector-row-name">
+                {item.source?.template && hasServiceMark(item.source.template) && <span
+                  className={`connector-row-mark mark-${item.source.template}`}
+                  aria-hidden="true"
+                ><ServiceMark template={item.source.template} /></span>}
+                <ResourceName
+                  name={item.title || item.name}
+                  secondary={item.title !== item.name ? item.name : undefined}
+                  description={item.description}
+                  onOpen={() => setViewingConnector(item)}
+                />
+              </div></td>
               <td>{Object.keys(item.normal_values).length
                 ? <div className="chip-list">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div>
                 : <span className="muted">None</span>}</td>
