@@ -49,11 +49,13 @@ describe("Chat", () => {
   // conversation beside its list. Narrow by default: a test that means the panel says so.
   let wide = false;
   let working = false;
+  let events: unknown[] = [];
 
   beforeEach(() => {
     follows = [];
     wide = false;
     working = false;
+    events = [];
     window.matchMedia = ((query: string) => ({
       media: query, matches: wide, onchange: null,
       addEventListener: () => undefined, removeEventListener: () => undefined,
@@ -80,7 +82,7 @@ describe("Chat", () => {
       if (path === "/rooms/r2/messages") return { items: [] };
       if (path === "/agents/a1/skills") return { items: [{ name: "pr-fill", description: "Fill in a pull request." }] };
       if (path === "/agents/a1/follow-ups") return { items: follows };
-      if (path.startsWith("/agents/a1/events")) return { items: [] };
+      if (path.startsWith("/agents/a1/events")) return { items: events };
       if (path === "/threads/t1/messages") {
         return { thread: TOPIC, parent: OPENING, pending: [], items: [
           { message_id: "m2", author_type: "agent", author_id: "a1", text: "It races on the index refresh.", created: 1_760_000_100 },
@@ -430,6 +432,54 @@ describe("Chat", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("says what a long run is doing, and when it has gone quiet", async () => {
+    // A run that has said nothing for a while: the last tool step is the only evidence
+    // it is alive, and the spinner alone could not be told from a run that had died.
+    const started = Date.now() / 1000 - 254;
+    events = [
+      { type: "PROMPT_SENT", delivery_id: "d9", conversation_id: "t1", text: "why only on CI?", created: started },
+      { type: "PROMPT_EVENT", delivery_id: "d9", conversation_id: "t1", event: "tool", detail: { toolName: "read" }, created: started + 4 },
+      { type: "PROMPT_EVENT", delivery_id: "d9", conversation_id: "t1", event: "tool", detail: { toolName: "bash" }, created: started + 40 },
+    ];
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+
+    const line = host.querySelector(".working-line")!;
+    expect(line).not.toBeNull();
+    expect(line.textContent).toContain("Working");
+    // How long it has been going, which step it is on, and that something is happening.
+    expect(line.textContent).toMatch(/4m \d+s/);
+    expect(line.textContent).toContain("bash");
+    expect(line.textContent).toContain("2 steps");
+    // Nothing for three and a half minutes: said out loud rather than left to a spinner.
+    expect(line.className).toContain("quiet");
+    expect(line.textContent).toContain("nothing for");
+  });
+
+  it("says when the agent went away mid-run, rather than spinning for ever", async () => {
+    const started = Date.now() / 1000 - 30;
+    events = [
+      { type: "PROMPT_SENT", delivery_id: "d9", conversation_id: "t1", text: "why only on CI?", created: started },
+      { type: "PROMPT_EVENT", delivery_id: "d9", conversation_id: "t1", event: "tool", detail: { toolName: "bash" }, created: started + 2 },
+    ];
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") return { items: [{ ...AGENT, online: false, status: "offline" }] };
+      if (path.startsWith("/agents/a1/events")) return { items: events };
+      if (path === "/rooms") return { items: [{ room_id: "r1", name: "all agents", is_default: true }] };
+      if (path === "/users/me") return { user_id: "u1", email: "ada@example.test", display_name: "Ada", created: 1 };
+      if (path === "/org") return { org: null, membership: null };
+      if (path === "/chat/activity") return { rooms: [], agents: [] };
+      if (path === "/agents/a1/skills") return { items: [] };
+      if (path === "/agents/a1/follow-ups") return { items: [] };
+      if (path === "/threads/t1/messages") return { thread: TOPIC, parent: OPENING, pending: [], items: [] };
+      throw new Error(`unexpected ${path}`);
+    });
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    const line = host.querySelector(".working-line")!;
+    expect(line.className).toContain("bad");
+    expect(line.textContent).toContain("jeff disconnected while working");
+    expect(line.textContent).toContain("will not arrive unless it reconnects");
   });
 
   it("keeps the two sigils apart: a dollar offers skills, never a built-in", async () => {

@@ -24,7 +24,8 @@ import {
   conversationTotals, dayLabel, opensNewDay, sameBlock, splitCommand, unreadCount,
 } from "./lib/chatFormat";
 import {
-  exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatStamp, plural,
+  exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatElapsed,
+  formatStamp, plural,
 } from "./lib/format";
 import { EMOJI, emojiLabel, searchEmoji } from "./lib/emoji";
 import { defaultModelSelection, modelCatalogFromCapabilities } from "./lib/modelCatalog";
@@ -82,6 +83,8 @@ type Message = {
   message_id: string; author_type: string; author_id: string; text: string; created: number;
   /** Who wrote it, when a person did — a shared room has more than one. */
   author_name?: string | null;
+  /** Agents still working on this message, and since when. */
+  working?: Array<{ agent_id: string; name: string; since: number }>;
   /** Emoji to whoever put them there — agents working on it, and people in the room. */
   reactions?: Record<string, Array<{ id: string; name: string; kind: "agent" | "user" }>>;
   thread?: Thread | null;
@@ -828,6 +831,8 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
 
   const needle = find.trim().toLowerCase();
   const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
+  // Ticking only while something is actually being worked on.
+  const clock = useSecond(state.items.some((message) => message.working?.length));
   /** Whether this row's conversation is the one open in the panel beside the list. */
   const showing = (message: Message) => Boolean(openThreadId) && message.thread?.thread_id === openThreadId;
   const posts: Post[] = visible.map((message) => ({
@@ -843,6 +848,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
     active: showing(message),
     body: <>
       <MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.forName} />
+      <WorkingNote working={message.working} clock={clock} />
       <Reactions message={message} me={me?.user_id} react={reactions.react} />
       <TopicMeta message={message} active={showing(message)} onOpen={() => void open(message)} />
     </>,
@@ -1068,6 +1074,10 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   const faceOf = (message: Message) => message.author_type === "user" ? undefined : faces[message.author_id];
   const needle = find.trim().toLowerCase();
   const visible = needle ? state.items.filter((message) => message.text.toLowerCase().includes(needle)) : state.items;
+  // One clock for the whole conversation, ticking only while something is in flight.
+  const running = turns.some((turn) => turn.status === "running")
+    || state.items.some((message) => message.working?.length);
+  const clock = useSecond(running);
   const posts: Post[] = [
     ...(state.parent && !needle ? [{
       id: state.parent.message_id,
@@ -1090,15 +1100,17 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   // Every reply still being written — in a room, several agents can be answering at once.
   for (const live of needle ? [] : turns.filter((turn) => turn.status === "running")) {
     const speaker = owner ?? (live.agent_id ? roster[live.agent_id] : undefined);
+    const who = speaker ?? (live.agent_id ? faces[live.agent_id] : undefined);
     posts.push({
       id: `${live.delivery_id}-live`,
       author: owner?.name ?? (live.agent_id ? names[live.agent_id] : undefined) ?? "Agent",
       agent: speaker,
       face: speaker ? undefined : live.agent_id ? faces[live.agent_id] : undefined,
       time: live.created,
-      body: <div className="chat-text">{live.answer
-        ? <Markdown text={live.answer} mentions={mentionNames} />
-        : <span className="muted"><Spinner /> Working…</span>}</div>,
+      body: <div className="chat-text">
+        {live.answer ? <Markdown text={live.answer} mentions={mentionNames} /> : null}
+        <WorkingLine turn={live} name={who?.name ?? "The agent"} online={who ? who.online : true} clock={clock} />
+      </div>,
     });
   }
 
@@ -1484,6 +1496,81 @@ function useStreamHover({ own, agents, people, me, manage }: {
             release={() => hide(HOVERCARD_CLOSE_MS)}
           />,
   };
+}
+
+/**
+ * A second hand, for the things on screen that are counting up.
+ *
+ * One interval per stream rather than one per row: everything that shows an elapsed time
+ * is showing the same clock, and a timer per message would tick a busy room to pieces.
+ */
+function useSecond(active: boolean) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setTick((value) => value + 1), 1_000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return Date.now() / 1000;
+}
+
+/** How long ago something started, said the way a person waiting would say it. */
+function since(at: number, nowSeconds: number) {
+  return formatElapsed(Math.max(0, nowSeconds - at) * 1_000);
+}
+
+/** After this long with nothing at all from a run, silence is worth saying out loud. */
+const QUIET_AFTER_SECONDS = 60;
+
+/**
+ * What a run is doing, while it does it.
+ *
+ * A prompt can go minutes without writing a word — it is reading files, running a build,
+ * waiting on a network call — and until this, the only thing on screen was a spinner
+ * that said "Working…" for four minutes and could not be told apart from a run that had
+ * died. Three facts, each answering a question somebody waiting actually asks: how long
+ * this has been going, what it is doing right now, and whether anything is still
+ * happening. The newest step only: a scrolling list of every tool call is noise, and
+ * "what is it doing now" is the question.
+ */
+function WorkingLine({ turn, name, online, clock }: {
+  turn: Turn; name: string; online: boolean; clock: number;
+}) {
+  const quiet = clock - turn.activity > QUIET_AFTER_SECONDS;
+  const stalled = !online;
+  return <div className={`working-line${stalled ? " bad" : quiet ? " quiet" : ""}`}>
+    <span className="working-head">
+      {stalled ? <Icon name="warn" /> : <Spinner />}
+      <b>{stalled ? `${name} disconnected while working` : "Working"}</b>
+      <span className="muted">· {since(turn.created, clock)}</span>
+    </span>
+    {!stalled && turn.tool && <span className="working-step">
+      <Icon name="spark" />
+      <code className="mono">{turn.tool}</code>
+      {turn.tool_at ? <span className="muted">· {since(turn.tool_at, clock)}</span> : null}
+    </span>}
+    <span className="muted small">
+      {plural(turn.steps, "step")}
+      {stalled
+        ? " · the reply will not arrive unless it reconnects"
+        : quiet ? ` · nothing for ${since(turn.activity, clock)}` : " · running"}
+    </span>
+  </div>;
+}
+
+/**
+ * The same thing in one line, for a list of conversations.
+ *
+ * A room's list is where you look to see whether anything is happening at all, and it
+ * knows this without opening anything: the control plane says which agents still hold a
+ * message, and since when.
+ */
+function WorkingNote({ working, clock }: { working?: Message["working"]; clock: number }) {
+  if (!working?.length) return null;
+  return <div className="working-note">
+    <Spinner />
+    {working.map((one) => `${one.name} · ${since(one.since, clock)}`).join(" · ")}
+  </div>;
 }
 
 /** The eyes the control plane puts on a message the moment an agent is given it. */

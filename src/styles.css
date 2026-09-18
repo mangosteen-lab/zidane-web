@@ -1701,3 +1701,23 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
    something you can press rather than as emphasis. */
 .mention-known { cursor: pointer; }
 .mention-known:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
+
+/* What a run is doing while it does it: how long, which step, and whether anything is
+   still happening. Quiet when it has gone quiet, and loud when the agent has gone. */
+.working-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
+  margin-top: 6px; padding: 6px 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--surface-2);
+  font-size: var(--text-sm);
+}
+.working-line .working-head { display: inline-flex; align-items: center; gap: 6px; }
+.working-line .working-step { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.working-line .working-step code { font-size: var(--text-sm); }
+.working-line.quiet { border-color: var(--warn, var(--border)); }
+.working-line.bad { border-color: var(--danger); color: var(--danger); }
+.working-line.bad .muted { color: inherit; opacity: 0.8; }
+/* The one-line form, on a row in a list of conversations. */
+.working-note {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 4px;
+  color: var(--muted); font-size: var(--text-sm);
+}
