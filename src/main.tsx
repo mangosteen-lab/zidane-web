@@ -1477,19 +1477,30 @@ function useStreamHover({ own, agents, people, me, manage }: {
   };
 }
 
-/** Who has picked a message up, as they mark it themselves. */
+/** The eyes the control plane puts on a message the moment an agent is given it. */
+const WORKING_MARK = "\u{1F440}";
+
+/**
+ * What the agents answering a message have put on it.
+ *
+ * The eyes are the control plane's own — an agent has the message in hand — and come off
+ * when it answers. Everything else an agent chose to put there itself, while it worked,
+ * so it is described as a reaction rather than as a status.
+ */
 function Reactions({ message, nameOf }: { message: Message; nameOf: (agentId: string) => string }) {
   const marks = Object.entries(message.reactions ?? {}).filter(([, who]) => who.length);
   if (!marks.length) return null;
-  return <div className="reactions">{marks.map(([emoji, who]) => <span
-    key={emoji}
-    className="reaction"
-    title={`${who.map(nameOf).join(", ")} ${who.length === 1 ? "is" : "are"} working on this`}
-  >
-    <span aria-hidden="true">{emoji}</span>
-    <span className="sr-only">{who.map(nameOf).join(", ")} working on this</span>
-    {who.length > 1 && <b>{who.length}</b>}
-  </span>)}</div>;
+  return <div className="reactions">{marks.map(([emoji, who]) => {
+    const names = who.map(nameOf).join(", ");
+    const said = emoji === WORKING_MARK
+      ? `${names} ${who.length === 1 ? "is" : "are"} working on this`
+      : `${names} reacted ${emoji}`;
+    return <span key={emoji} className="reaction" title={said}>
+      <span aria-hidden="true">{emoji}</span>
+      <span className="sr-only">{said}</span>
+      {who.length > 1 && <b>{who.length}</b>}
+    </span>;
+  })}</div>;
 }
 
 /** A rail row for an agent, with its card on hover. */
