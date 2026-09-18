@@ -88,7 +88,7 @@ describe("Chat", () => {
             message_id: "m3", author_type: "user", author_id: "u1", author_name: "Ada",
             text: "@jeff can you take that one?", created: 1_760_000_200,
             // The agent marked what it picked up, and has not answered yet.
-            reactions: { "\u{1F440}": ["a1"] },
+            reactions: { "\u{1F440}": [{ id: "a1", name: "jeff", kind: "agent" }] },
           },
         ] };
       }
@@ -372,7 +372,19 @@ describe("Chat", () => {
       // The mark the agent put on the message it is working on, named in words too.
       const mark = host.querySelector(".reaction")!;
       expect(mark.textContent).toContain("\u{1F440}");
-      expect(mark.getAttribute("title")).toBe("jeff is working on this");
+      expect(mark.getAttribute("title")).toBe("jeff is working on this — press to add yours");
+      // Pressing it says so as the reader, beside what the agent said.
+      vi.mocked(api.post).mockResolvedValue({
+        message_id: "m3",
+        reactions: {
+          "\u{1F440}": [{ id: "a1", name: "jeff", kind: "agent" }],
+          "\u{1F44D}": [{ id: "u1", name: "Ada", kind: "user" }],
+        },
+      });
+      await click(mark);
+      expect(api.post).toHaveBeenCalledWith("/messages/m3/reactions", { emoji: "\u{1F440}" });
+      const mine = [...host.querySelectorAll(".reaction")].find((node) => node.textContent?.includes("\u{1F44D}"))!;
+      expect(mine.className).toContain("mine");
 
       // The same card the rail and the author line open, from the mention in the text.
       const mention = [...host.querySelectorAll(".mention")].find((node) => node.textContent === "@jeff")!;

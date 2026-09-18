@@ -82,8 +82,8 @@ type Message = {
   message_id: string; author_type: string; author_id: string; text: string; created: number;
   /** Who wrote it, when a person did — a shared room has more than one. */
   author_name?: string | null;
-  /** Emoji to the agents that put them there: today, who is working on this message. */
-  reactions?: Record<string, string[]>;
+  /** Emoji to whoever put them there — agents working on it, and people in the room. */
+  reactions?: Record<string, Array<{ id: string; name: string; kind: "agent" | "user" }>>;
   thread?: Thread | null;
   // Set only on a message the control plane generated — today, a scheduled run's report.
   kind?: string | null; outcome?: string | null; subject?: string | null; duration?: string | null;
@@ -776,9 +776,13 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
   const log = useRef<HTMLDivElement | null>(null);
   const caret = useRef(0);
   const path = scope.kind === "agent" ? `/agents/${scope.id}/messages` : `/rooms/${scope.id}/messages`;
-  const { state, loaded, setError: setStreamError } = useStream(path);
+  const { state, setState, loaded, setError: setStreamError } = useStream(path);
   const me = useMe();
   const { reach: agents, detail, shared } = useReach(own, room);
+  const reactions = useReactions((updated) => setState((current) => ({
+    ...current,
+    items: current.items.map((item) => item.message_id === updated.message_id ? { ...item, ...updated } : item),
+  })), setError);
   const people = useMemo(() => detail?.members ?? [], [detail]);
   const mentions = useMentions(agents, people);
   const mentioned = useStreamHover({ own, agents, people, me: me?.user_id, manage });
@@ -839,7 +843,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
     active: showing(message),
     body: <>
       <MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.forName} />
-      <Reactions message={message} nameOf={(id) => names[id] ?? "An agent"} />
+      <Reactions message={message} me={me?.user_id} react={reactions.react} />
       <TopicMeta message={message} active={showing(message)} onOpen={() => void open(message)} />
     </>,
   }));
@@ -962,6 +966,11 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   // opens a conversation before the roster has loaded, and the thread already knows.
   const owner = agent ?? own.find((item) => item.agent_id === state.thread?.agent_id);
   const me = useMe();
+  const reactions = useReactions((updated) => setState((current) => ({
+    ...current,
+    parent: current.parent?.message_id === updated.message_id ? { ...current.parent, ...updated } : current.parent,
+    items: current.items.map((item) => item.message_id === updated.message_id ? { ...item, ...updated } : item),
+  })), setError);
   const roomId = room?.room_id ?? state.thread?.room_id ?? undefined;
   const { reach: agents, detail } = useReach(own, room);
   const people = useMemo(() => detail?.members ?? [], [detail]);
@@ -1069,13 +1078,13 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
       message: state.parent,
       text: state.parent.text,
       body: <><MessageBody message={state.parent} mentions={mentionNames} mentionProps={mentioned.forName} />
-        <Reactions message={state.parent} nameOf={(id) => names[id] ?? "An agent"} /></>,
+        <Reactions message={state.parent} me={me?.user_id} react={reactions.react} /></>,
     }] : []),
     ...visible.map((message) => ({
       id: message.message_id, author: author(message), agent: wroteIt(message), face: faceOf(message),
       time: message.created, message, text: message.text,
       body: <><MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.forName} />
-        <Reactions message={message} nameOf={(id) => names[id] ?? "An agent"} /></>,
+        <Reactions message={message} me={me?.user_id} react={reactions.react} /></>,
     })),
   ];
   // Every reply still being written — in a room, several agents can be answering at once.
@@ -1481,26 +1490,63 @@ function useStreamHover({ own, agents, people, me, manage }: {
 const WORKING_MARK = "\u{1F440}";
 
 /**
- * What the agents answering a message have put on it.
+ * What is on a message: what its agents put there, and what the room did.
  *
- * The eyes are the control plane's own — an agent has the message in hand — and come off
- * when it answers. Everything else an agent chose to put there itself, while it worked,
- * so it is described as a reaction rather than as a status.
+ * The eyes are the control plane's own — an agent has this message in hand — and come
+ * off when it answers, so they are described as work rather than as a reaction. Every
+ * other mark was chosen by whoever is behind it, an agent while it worked or a person
+ * reading. Pressing one adds yours, or takes yours off if it is already there; nobody
+ * can clear a mark they did not put on.
  */
-function Reactions({ message, nameOf }: { message: Message; nameOf: (agentId: string) => string }) {
+function Reactions({ message, me, react }: {
+  message: Message;
+  me?: string;
+  /** Add or remove the reader's own mark. Absent where a message cannot be reacted to. */
+  react?: (message: Message, emoji: string, mine: boolean) => void;
+}) {
+  const [picking, setPicking] = useState(false);
   const marks = Object.entries(message.reactions ?? {}).filter(([, who]) => who.length);
-  if (!marks.length) return null;
-  return <div className="reactions">{marks.map(([emoji, who]) => {
-    const names = who.map(nameOf).join(", ");
-    const said = emoji === WORKING_MARK
-      ? `${names} ${who.length === 1 ? "is" : "are"} working on this`
-      : `${names} reacted ${emoji}`;
-    return <span key={emoji} className="reaction" title={said}>
-      <span aria-hidden="true">{emoji}</span>
-      <span className="sr-only">{said}</span>
-      {who.length > 1 && <b>{who.length}</b>}
-    </span>;
-  })}</div>;
+  // A message that is only on its way from this browser has no id to react to yet.
+  const open = react && message.message_id && !message.message_id.startsWith("pending-");
+  if (!marks.length && !open) return null;
+  return <div className="reactions">
+    {marks.map(([emoji, who]) => {
+      const names = who.map((one) => one.name).join(", ");
+      const mine = Boolean(me && who.some((one) => one.id === me));
+      const said = emoji === WORKING_MARK
+        ? `${names} ${who.length === 1 ? "is" : "are"} working on this`
+        : `${names} reacted ${emoji}`;
+      return <button
+        key={emoji}
+        type="button"
+        className={`reaction${mine ? " mine" : ""}`}
+        title={open ? `${said} — press to ${mine ? "remove yours" : "add yours"}` : said}
+        disabled={!open}
+        onClick={() => open && react!(message, emoji, mine)}
+      >
+        <span aria-hidden="true">{emoji}</span>
+        <span className="sr-only">{said}</span>
+        {who.length > 1 && <b>{who.length}</b>}
+      </button>;
+    })}
+    {open && <span className="reaction-add">
+      <IconButton icon="smiley" label="React to this message" className="btn-sm" active={picking} onClick={() => setPicking(!picking)} />
+      {picking && <EmojiPicker onPick={(emoji) => { setPicking(false); react!(message, emoji, false); }} onClose={() => setPicking(false)} />}
+    </span>}
+  </div>;
+}
+
+/** Add or remove the reader's own mark, and put the answer back in the stream. */
+function useReactions(update: (message: Message) => void, onError: (error: unknown) => void) {
+  return {
+    react: (message: Message, emoji: string, mine: boolean) => {
+      const path = `/messages/${message.message_id}/reactions`;
+      const call = mine
+        ? api.del<Message>(`${path}/${encodeURIComponent(emoji)}`)
+        : api.post<Message>(path, { emoji });
+      void call.then(update).catch(onError);
+    },
+  };
 }
 
 /** A rail row for an agent, with its card on hover. */
