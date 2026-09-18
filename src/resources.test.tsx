@@ -25,6 +25,23 @@ const MAP = {
   secret_values: [{ key: "CONFLUENCE_TOKEN", configured: true }],
   visibility: "all", agent_ids: [], updated_at: 1_760_000_000,
 };
+const CONNECTOR = {
+  connector_id: "x1", name: "jira", title: "Jira", description: "Issues.",
+  normal_values: { JIRA_SITE: "https://acme.atlassian.net" },
+  secret_values: [{ key: "JIRA_TOKEN", configured: true }],
+  verify: { http: { url: "${JIRA_SITE}/rest/api/3/myself" }, interval_minutes: 360 },
+  expires: null, source: { scope: "catalog", template: "jira", version: "2026.09" },
+  content: "---\nname: jira\n---\n# Jira\n",
+  visibility: "all", agent_ids: [], created_at: 1_760_000_000, updated_at: 1_760_000_000,
+};
+const TEMPLATE = {
+  template: "jira", version: "2026.09", title: "Jira", description: "Search and transition issues.",
+  inputs: [
+    { key: "JIRA_SITE", label: "Site URL", required: true, pattern: "https://[A-Za-z0-9.-]+" },
+    { key: "JIRA_TOKEN", label: "API token", required: true, secret: true, help: "Atlassian \u2192 Security." },
+  ],
+  verify_kind: "http", asks_expiry: true, requires: { commands: ["curl", "jq"] },
+};
 const ARTICLE = {
   knowledge_id: "k1", parent_id: null, name: "NFS on CentOS", description: "Mounting exports",
   tags: ["linux"], content: "", assets: [], visibility: "all", agent_ids: [], updated_at: 1_760_000_000,
@@ -40,6 +57,8 @@ describe("Resources", () => {
       if (path === "/config-maps") return { items: [MAP] };
       if (path === "/knowledge") return { items: [ARTICLE] };
       if (path === "/agents") return { items: [] };
+      if (path === "/connectors") return { items: [CONNECTOR] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE] };
       if (path === "/skill-repository") return null;
       if (path === "/skills/s1") return { ...SKILL, content: SKILL_BODY };
       if (path === "/knowledge/k1") return { ...ARTICLE, content: "Export it with `exportfs`." };
@@ -100,5 +119,98 @@ describe("Resources", () => {
     expect(api.get).toHaveBeenCalledWith("/knowledge/k1");
     expect(host.textContent).toContain("Export it with");
     expect(host.querySelector("textarea")).toBeNull();
+  });
+});
+
+describe("Connectors", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/skills") return { items: [] };
+      if (path === "/config-maps") return { items: [] };
+      if (path === "/knowledge") return { items: [] };
+      if (path === "/agents") return { items: [] };
+      if (path === "/connectors") return { items: [CONNECTOR] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE] };
+      if (path === "/skill-repository") return null;
+      throw new Error(`unexpected ${path}`);
+    });
+    vi.mocked(api.post).mockResolvedValue({ connector_id: "x2" } as never);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); });
+
+  const mount = async () => {
+    await act(async () => { root.render(<Resources />); });
+    await act(async () => { await Promise.resolve(); });
+  };
+  const button = (label: string) =>
+    [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === label);
+  const click = async (node?: Element) => {
+    await act(async () => { (node as HTMLElement).click(); });
+    await act(async () => { await Promise.resolve(); });
+  };
+  const tab = (label: string) =>
+    [...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith(label));
+  const field = (label: string) =>
+    [...host.querySelectorAll("label")]
+      .find((node) => node.textContent?.startsWith(label))
+      ?.parentElement?.querySelector("input") as HTMLInputElement | undefined;
+  const type = async (input: HTMLInputElement | undefined, value: string) => {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  it("lists a connector with its values and where it came from", async () => {
+    await mount();
+    await click(tab("Connectors"));
+    expect(host.textContent).toContain("Jira");
+    expect(host.textContent).toContain("JIRA_SITE");
+    expect(host.textContent).toContain("JIRA_TOKEN");
+    // The account says what would run; only an agent can say whether it works.
+    expect(host.textContent).toContain("HTTP probe");
+
+    await click(button("View"));
+    expect(host.textContent).toContain("$jira");
+    // A template is copied, never linked — the viewer says so plainly.
+    expect(host.textContent).toContain("copied, not linked");
+  });
+
+  it("adds one from the catalog, refusing a malformed value before it is sent", async () => {
+    await mount();
+    await click(tab("Connectors"));
+    await click(button("Add connector"));
+    expect(api.get).toHaveBeenCalledWith("/connector-catalog");
+    expect(host.textContent).toContain("Search and transition issues.");
+    expect(host.textContent).toContain("needs curl, jq");
+
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent?.includes("Jira")));
+    // The form is drawn from what the template declared, help text and all.
+    expect(host.textContent).toContain("Site URL");
+    expect(host.textContent).toContain("Atlassian → Security.");
+    // The secret is masked until asked for.
+    expect(field("API token")?.type).toBe("password");
+
+    await type(field("Site URL"), "https://acme.atlassian.net/jira");
+    await type(field("API token"), "atl-secret-value");
+    await click(button("Add connector"));
+    // Caught here rather than surfacing later as a health check nobody can read.
+    expect(api.post).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Site URL is not in the expected form");
+
+    await type(field("Site URL"), "https://acme.atlassian.net");
+    await click(button("Add connector"));
+    expect(api.post).toHaveBeenCalledWith("/connectors/from-template", expect.objectContaining({
+      template: "jira",
+      values: { JIRA_SITE: "https://acme.atlassian.net", JIRA_TOKEN: "atl-secret-value" },
+      visibility: "all",
+    }));
   });
 });

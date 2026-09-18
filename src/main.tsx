@@ -14,6 +14,8 @@ import {
 } from "./components/ui";
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./components/agentStorage";
+import { ConnectorCatalog, ConnectorFromTemplate } from "./components/connectors";
+import type { Connector, ConnectorTemplate } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
 import { AgentActivity, JoinOrganization, Organization, RoomPeople } from "./components/organization";
@@ -3218,6 +3220,41 @@ function ConfigMapViewer({ item, edit, cancel }: { item: ConfigMap; edit: () => 
   </section>;
 }
 
+function ConnectorViewer({ item, cancel }: { item: Connector; cancel: () => void }) {
+  const source = item.source?.scope === "catalog"
+    ? `Added from the ${item.source.template} template (${item.source.version || "unversioned"}). It was copied, not linked — nothing upstream changes it.`
+    : "Written for this account.";
+  return <section className="page">
+    <PageHeader
+      title={item.title || item.name}
+      back={{ label: "Resources", onClick: cancel }}
+      meta={<><VisibilityBadge item={item} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>Updated {formatAgo(item.updated_at)}</span></>}
+      description={item.description || "A skill and its credentials, bound together."}
+    />
+    <Card>
+      <div className="detail-grid">
+        <Fact label="Name"><span className="mono ellipsis" title={item.name}>{item.name}</span></Fact>
+        <Fact label="Invoked as"><span className="mono">${item.name}</span></Fact>
+        <Fact label="Origin">{source}</Fact>
+        <Fact label="Health check">{item.verify
+          ? <>{(item.verify as {http?: unknown}).http ? "An HTTP probe" : "A command"} runs on each agent that has it. Only an agent holding the credential can say whether it works — see that agent's Resources tab.</>
+          : "None declared."}</Fact>
+        {item.expires?.at && <Fact label="Credential expires"><span title={exactTime(Date.parse(item.expires.at))}>{new Date(item.expires.at).toLocaleDateString()}</span></Fact>}
+      </div>
+    </Card>
+    <Card>
+      <ConfigView
+        values={item.normal_values}
+        secrets={item.secret_values.map((value) => ({ key: value.key, set: Boolean(value.configured) }))}
+      />
+    </Card>
+    {item.content && <Card>
+      <SectionHeader title="Instructions" description="What an agent is told when this connector is used." />
+      <pre className="code-block">{item.content}</pre>
+    </Card>}
+  </section>;
+}
+
 function ArticleViewer({ item, articles, edit, cancel }: { item: Article; articles: Article[]; edit: () => void; cancel: () => void }) {
   const parent = articles.find((other) => other.knowledge_id === item.parent_id);
   return <section className="page">
@@ -3592,10 +3629,10 @@ function ResourceName({ name, secondary, description, depth, onOpen }: {
 }
 
 /** Read and change stay in reach; delete goes behind the overflow, as everywhere else. */
-function RowActions({ view, edit, remove, label }: { view: () => void; edit: () => void; remove: () => void; label: string }) {
+function RowActions({ view, edit, remove, label }: { view: () => void; edit?: () => void; remove: () => void; label: string }) {
   return <div className="row">
     <button className="btn-secondary btn-sm" onClick={view}>View</button>
-    <button className="btn-secondary btn-sm" onClick={edit}>Edit</button>
+    {edit && <button className="btn-secondary btn-sm" onClick={edit}>Edit</button>}
     <OverflowMenu label={`More actions for ${label}`}>
       <MenuItem icon="trash" danger onClick={remove}>Delete…</MenuItem>
     </OverflowMenu>
@@ -3619,6 +3656,14 @@ const RESOURCE_COPY = {
     emptyBlurb: "A config map shares settings and credential names across your agents.",
     icon: "sliders",
   },
+  connectors: {
+    label: "Connectors",
+    blurb: "A skill and its credentials bound together, with a health check that says whether the credential still works. Start from one that ships with Zidane.",
+    create: "Add connector",
+    emptyTitle: "No connectors yet",
+    emptyBlurb: "A connector is how an agent reaches GitHub, Jira, Confluence, or an API of your own.",
+    icon: "key",
+  },
   knowledge: {
     label: "Knowledge",
     blurb: "Reference content agents can search. An article can be filed under another, and carries its own images.",
@@ -3638,7 +3683,12 @@ const RESOURCE_COPY = {
  * would be slower than the filter, and neither touches what is stored.
  */
 export function Resources() {
-  const [section, setSection] = useState<"skills" | "config" | "knowledge">("skills");
+  const [section, setSection] = useState<"skills" | "config" | "connectors" | "knowledge">("skills");
+  // A connector is added from the catalog rather than from a blank form: the shipped
+  // help text and probe are most of what makes one worth having.
+  const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [pickingTemplate, setPickingTemplate] = useState(false);
+  const [fromTemplate, setFromTemplate] = useState<ConnectorTemplate | null>(null);
   const [skills, setSkills] = useState<AccountSkill[]>([]);
   const [maps, setMaps] = useState<ConfigMap[]>([]);
   const [articles, setArticles] = useState<Article[]>([]);
@@ -3652,6 +3702,7 @@ export function Resources() {
   const [viewingSkill, setViewingSkill] = useState<AccountSkillDetail | null>(null);
   const [viewingMap, setViewingMap] = useState<ConfigMap | null>(null);
   const [viewingArticle, setViewingArticle] = useState<Article | null>(null);
+  const [viewingConnector, setViewingConnector] = useState<Connector | null>(null);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"any" | Visibility>("any");
   const [loaded, setLoaded] = useState(false);
@@ -3664,14 +3715,16 @@ export function Resources() {
     setBusy(true);
     try {
       setError(null);
-      const [skillResult, mapResult, knowledgeResult, agentResult] = await Promise.all([
+      const [skillResult, mapResult, knowledgeResult, agentResult, connectorResult] = await Promise.all([
         api.get<{items: AccountSkill[]}>("/skills"),
         api.get<{items: ConfigMap[]}>("/config-maps"),
         api.get<{items: Article[]}>("/knowledge"),
         api.get<{items: Agent[]}>("/agents"),
+        api.get<{items: Connector[]}>("/connectors"),
       ]);
       setSkills(skillResult.items); setMaps(mapResult.items);
       setArticles(knowledgeResult.items); setAgents(agentResult.items);
+      setConnectors(connectorResult.items);
     } catch (exception) { setError(exception); }
     finally { setBusy(false); setLoaded(true); }
   }
@@ -3709,11 +3762,21 @@ export function Resources() {
     });
   }
 
+  function removeConnector(item: Connector) {
+    confirm.ask({
+      title: "Delete connector?", name: item.title || item.name, confirm: "Delete connector",
+      blurb: "Its credentials go with it, and agents lose it — and the values it supplied — on their next sync. This cannot be undone.",
+      run: async () => { await api.del(`/connectors/${item.connector_id}`); toast(<>Connector “{item.name}” deleted</>); await load(); },
+    });
+  }
+
   function saved(what: string) {
     setEditingSkill(null); setEditingMap(null); setEditingArticle(null);
-    setViewingSkill(null); setViewingMap(null); setViewingArticle(null);
+    setFromTemplate(null); setPickingTemplate(false);
+    setViewingSkill(null); setViewingMap(null); setViewingArticle(null); setViewingConnector(null);
     toast(what); void load();
   }
+  if (fromTemplate) return <ConnectorFromTemplate template={fromTemplate} agents={agents} done={(name) => saved(`Connector “${name}” added`)} cancel={() => setFromTemplate(null)} />;
   if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={() => saved(editingSkill === "new" ? "Skill created" : "Skill updated")} cancel={() => setEditingSkill(null)} />;
   if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={() => saved(editingMap === "new" ? "Config map created" : "Config map updated")} cancel={() => setEditingMap(null)} />;
   if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={() => saved(editingArticle === "new" ? "Article created" : "Article updated")} cancel={() => setEditingArticle(null)} />;
@@ -3721,6 +3784,7 @@ export function Resources() {
   // it, so cancelling a change returns to what was being read rather than to the list.
   if (viewingSkill) return <SkillViewer item={viewingSkill} edit={() => setEditingSkill(viewingSkill)} cancel={() => setViewingSkill(null)} />;
   if (viewingMap) return <ConfigMapViewer item={viewingMap} edit={() => setEditingMap(viewingMap)} cancel={() => setViewingMap(null)} />;
+  if (viewingConnector) return <ConnectorViewer item={viewingConnector} cancel={() => setViewingConnector(null)} />;
   if (viewingArticle) return <ArticleViewer item={viewingArticle} articles={articles} edit={() => setEditingArticle(viewingArticle)} cancel={() => setViewingArticle(null)} />;
 
   const needle = query.trim().toLowerCase();
@@ -3734,11 +3798,12 @@ export function Resources() {
   // nothing to hang from — so a filter flattens the list and says so by indenting nothing.
   const filtering = Boolean(needle) || scope !== "any";
 
-  const sections = [["skills", "Skills", skills.length], ["config", "Config maps", maps.length], ["knowledge", "Knowledge", articles.length]] as const;
+  const shownConnectors = connectors.filter((item) => hit(item.name, item.title, item.description) && inScope(item));
+  const sections = [["skills", "Skills", skills.length], ["config", "Config maps", maps.length], ["connectors", "Connectors", connectors.length], ["knowledge", "Knowledge", articles.length]] as const;
   const copy = RESOURCE_COPY[section];
-  const create = () => (section === "skills" ? setEditingSkill("new") : section === "config" ? setEditingMap("new") : setEditingArticle("new"));
-  const shown = section === "skills" ? shownSkills.length : section === "config" ? shownMaps.length : shownArticles.length;
-  const total = section === "skills" ? skills.length : section === "config" ? maps.length : articles.length;
+  const create = () => (section === "skills" ? setEditingSkill("new") : section === "config" ? setEditingMap("new") : section === "connectors" ? setPickingTemplate(true) : setEditingArticle("new"));
+  const shown = section === "skills" ? shownSkills.length : section === "config" ? shownMaps.length : section === "connectors" ? shownConnectors.length : shownArticles.length;
+  const total = section === "skills" ? skills.length : section === "config" ? maps.length : section === "connectors" ? connectors.length : articles.length;
   const sync = [repository?.last_export, repository?.last_import]
     .filter(Boolean)
     .sort((left, right) => (right?.at ?? 0) - (left?.at ?? 0))[0];
@@ -3771,6 +3836,11 @@ export function Resources() {
     />
 
     <ErrorNotice error={error} retry={load} title="Unable to load resources." />
+
+    {pickingTemplate && <ConnectorCatalog
+      onPick={(template) => { setPickingTemplate(false); setFromTemplate(template); }}
+      onClose={() => setPickingTemplate(false)}
+    />}
 
     <Tabs items={sections} value={section} onChange={(next) => { setSection(next); setQuery(""); }} label="Resource kind" />
 
@@ -3811,6 +3881,37 @@ export function Resources() {
               <td className="row-actions"><RowActions view={() => setViewingMap(item)} edit={() => setEditingMap(item)} remove={() => removeMap(item)} label={item.name} /></td>
             </tr>)}
             {loaded && !shownMaps.length && <tr><td colSpan={6}><div className="empty">Nothing matches this search.</div></td></tr>}
+          </tbody>
+        </table></div>
+        : <EmptyState icon={copy.icon} title={copy.emptyTitle} blurb={copy.emptyBlurb} action={newButton("btn-primary btn-sm")} />)}
+
+      {section === "connectors" && (connectors.length || !loaded
+        ? <div className="table-wrap"><table className="data-table stackable">
+          <thead><tr><th>Name</th><th>Values</th><th>Credentials</th><th>Health check</th><th>Visibility</th><th>Updated</th><th /></tr></thead>
+          <tbody>
+            {!loaded ? <SkeletonRows columns={7} /> : shownConnectors.map((item) => <tr key={item.connector_id}>
+              <td><ResourceName
+                name={item.title || item.name}
+                secondary={item.title !== item.name ? item.name : undefined}
+                description={item.description}
+                onOpen={() => setViewingConnector(item)}
+              /></td>
+              <td>{Object.keys(item.normal_values).length
+                ? <div className="chip-list">{Object.keys(item.normal_values).sort().map((key) => <span className="chip" key={key}>{key}</span>)}</div>
+                : <span className="muted">None</span>}</td>
+              <td>{item.secret_values.length
+                ? <div className="chip-list">{item.secret_values.map((value) => <span className="chip" key={value.key} title={value.configured ? "A value is stored" : "Declared, no value set"}>
+                    <Icon name={value.configured ? "lock" : "minus"} />{value.key}
+                  </span>)}</div>
+                : <span className="muted">None</span>}</td>
+              {/* The account knows what would run; only an agent holding the credential
+                  can say whether it works, so the result lives on the agent's page. */}
+              <td className="muted small">{item.verify ? ((item.verify as {http?: unknown}).http ? "HTTP probe" : "Command") : "None"}</td>
+              <td><VisibilityBadge item={item} /></td>
+              <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
+              <td className="row-actions"><RowActions view={() => setViewingConnector(item)} remove={() => removeConnector(item)} label={item.name} /></td>
+            </tr>)}
+            {loaded && !shownConnectors.length && <tr><td colSpan={7}><div className="empty">Nothing matches this search.</div></td></tr>}
           </tbody>
         </table></div>
         : <EmptyState icon={copy.icon} title={copy.emptyTitle} blurb={copy.emptyBlurb} action={newButton("btn-primary btn-sm")} />)}
