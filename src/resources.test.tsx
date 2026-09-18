@@ -49,6 +49,16 @@ const TEMPLATE_WIKI = {
   inputs: [{ key: "CONFLUENCE_SITE", label: "Site URL", required: true }],
   verify_kind: "http", asks_expiry: false, requires: {},
 };
+const TEMPLATE_SSH = {
+  template: "git-ssh", version: "2026.09", title: "Git over SSH",
+  description: "Clone and push with a key.",
+  category: "Development", recommended: false,
+  inputs: [
+    { key: "GIT_{NAME}_HOST", label: "Host", required: true },
+    { key: "GIT_{NAME}_KEY", label: "Private key", secret: true, required: true },
+  ],
+  verify_kind: "shell", asks_expiry: false, requires: {},
+};
 const ARTICLE = {
   knowledge_id: "k1", parent_id: null, name: "NFS on CentOS", description: "Mounting exports",
   tags: ["linux"], content: "", assets: [], visibility: "all", agent_ids: [], updated_at: 1_760_000_000,
@@ -65,7 +75,7 @@ describe("Resources", () => {
       if (path === "/knowledge") return { items: [ARTICLE] };
       if (path === "/agents") return { items: [] };
       if (path === "/connectors") return { items: [CONNECTOR] };
-      if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI, TEMPLATE_SSH] };
       if (path === "/skill-repository") return null;
       if (path === "/skills/s1") return { ...SKILL, content: SKILL_BODY };
       if (path === "/knowledge/k1") return { ...ARTICLE, content: "Export it with `exportfs`." };
@@ -140,7 +150,7 @@ describe("AccountConnectors", () => {
       if (path === "/knowledge") return { items: [] };
       if (path === "/agents") return { items: [] };
       if (path === "/connectors") return { items: [CONNECTOR] };
-      if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI, TEMPLATE_SSH] };
       if (path === "/skill-repository") return null;
       throw new Error(`unexpected ${path}`);
     });
@@ -201,7 +211,7 @@ describe("AccountConnectors", () => {
     // Only the list scrolls: no nested max-height box inside the scrolling body.
     expect(host.querySelector(".connector-picker")).not.toBeNull();
     expect(host.querySelectorAll(".connector-scroll")).toHaveLength(1);
-    expect(host.querySelectorAll(".connector-card")).toHaveLength(2);
+    expect(host.querySelectorAll(".connector-card")).toHaveLength(3);
 
     // Real marks where a service has one, so a row is found by silhouette.
     expect(host.querySelector(".connector-card-icon.mark-jira svg")).not.toBeNull();
@@ -213,7 +223,7 @@ describe("AccountConnectors", () => {
     expect(host.querySelectorAll(".connector-card")).toHaveLength(1);
     expect(host.textContent).toContain("Confluence");
     await type(search, "");
-    expect(host.querySelectorAll(".connector-card")).toHaveLength(2);
+    expect(host.querySelectorAll(".connector-card")).toHaveLength(3);
 
     await click([...host.querySelectorAll(".connector-card")].find((node) => node.textContent?.includes("Jira")));
     // The form is drawn from what the template declared, help text and all.
@@ -235,6 +245,78 @@ describe("AccountConnectors", () => {
       template: "jira",
       values: { JIRA_SITE: "https://acme.atlassian.net", JIRA_TOKEN: "atl-secret-value" },
       visibility: "all",
+    }));
+  });
+});
+
+
+describe("a template that is added once per host", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/connectors") return { items: [] };
+      if (path === "/agents") return { items: [] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE_SSH] };
+      throw new Error(`unexpected ${path}`);
+    });
+    vi.mocked(api.post).mockResolvedValue({ connector_id: "x9" } as never);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); });
+
+  const button = (label: string) =>
+    [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === label);
+  const click = async (node?: Element) => {
+    await act(async () => { (node as HTMLElement).click(); });
+    await act(async () => { await Promise.resolve(); });
+  };
+  const field = (label: string) =>
+    [...host.querySelectorAll("label")]
+      .find((node) => node.textContent?.startsWith(label))
+      ?.parentElement?.querySelector("input") as HTMLInputElement | undefined;
+  const type = async (input: HTMLInputElement | undefined, value: string) => {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  const open = async () => {
+    await act(async () => { root.render(<AccountConnectors />); });
+    await act(async () => { await Promise.resolve(); });
+    await click(button("Add connector"));
+    await click([...host.querySelectorAll(".connector-card")][0]);
+  };
+
+  it("starts with no name, because the name is what separates two of them", async () => {
+    await open();
+    // Not "git-ssh": that would name the first one after the template and its values
+    // GIT_GIT_SSH_HOST, and the second would collide and have to be renamed anyway.
+    expect(field("Name")?.value).toBe("");
+    expect(field("Name")?.placeholder).toBe("labs");
+    expect(host.textContent).toContain("once per host");
+  });
+
+  it("refuses to add one without a name, and says why", async () => {
+    await open();
+    await type(field("Host"), "git.example.com");
+    await type(field("Private key"), "-----BEGIN OPENSSH PRIVATE KEY-----");
+    await click(button("Add connector"));
+    expect(api.post).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("separates this one from another on a different host");
+
+    await type(field("Name"), "labs");
+    await click(button("Add connector"));
+    expect(api.post).toHaveBeenCalledWith("/connectors/from-template", expect.objectContaining({
+      template: "git-ssh",
+      name: "labs",
+      // Sent under the template's own keys; the server substitutes the name into them.
+      values: { "GIT_{NAME}_HOST": "git.example.com", "GIT_{NAME}_KEY": "-----BEGIN OPENSSH PRIVATE KEY-----" },
     }));
   });
 });

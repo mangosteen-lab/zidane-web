@@ -189,19 +189,29 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
   done: (name: string) => void;
   cancel: () => void;
 }) {
-  const [name, setName] = useState(template.template);
+  // A template whose value names carry `{NAME}` is meant to be added once per target,
+  // so the name separates the copies rather than labelling one. It starts empty for
+  // those: defaulting it to the template's own slug is a default nobody wants — the
+  // first one would be called `git-ssh` and its values `GIT_GIT_SSH_HOST`, and the
+  // second would collide on the name and have to be renamed anyway.
+  const perHost = template.inputs.some((input) => input.key.includes("{NAME}"));
+  const [name, setName] = useState(perHost ? "" : template.template);
   const [values, setValues] = useState<Record<string, string>>(() => initialValues(template.inputs));
   const [expiresAt, setExpiresAt] = useState("");
   const [scope, setScope] = useState<Scope>(DEFAULT_SCOPE);
   const [showSkill, setShowSkill] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  // A template whose value names carry `{NAME}` is meant to be added once per target,
-  // so the name is load-bearing rather than cosmetic.
-  const perHost = template.inputs.some((input) => input.key.includes("{NAME}"));
 
   async function save() {
     setError(null);
+    const chosen = name.trim();
+    if (!chosen) {
+      setError(new Error(perHost
+        ? "Give this connector a name — it is what separates this one from another on a different host, and its values are named from it."
+        : "Name is required."));
+      return;
+    }
     const absent = missingInputs(template.inputs, values);
     if (absent.length) {
       setError(new Error(`${absent.map(inputLabel).join(", ")} ${absent.length === 1 ? "is" : "are"} required.`));
@@ -216,14 +226,14 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
     try {
       await api.post("/connectors/from-template", {
         template: template.template,
-        name: name.trim() || template.template,
+        name: chosen,
         values: Object.fromEntries(
           template.inputs.map((input) => [input.key, (values[input.key] ?? input.default ?? "").trim()]),
         ),
         ...(expiresAt ? { expires_at: new Date(expiresAt).toISOString() } : {}),
         ...scope,
       });
-      done(name.trim() || template.template);
+      done(chosen);
     } catch (exception) {
       setError(exception);
     } finally {
@@ -255,7 +265,12 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
           ? <>This one can be added once per host, and the name separates them — call it after the host, such as <code>labs</code>. Its values are named from it (<code>GIT_LABS_HOST</code>), so two never collide.</>
           : <>Letters, digits, <code>_</code>, <code>.</code> and <code>-</code>. This is the folder name on an agent, and what <code>$name</code> invokes.</>}
       >
-        <input value={name} onChange={(event) => setName(event.target.value)} placeholder={template.template} />
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={perHost ? "labs" : template.template}
+          autoFocus={perHost}
+        />
       </Field>
       <Field
         label="Agent visibility"
