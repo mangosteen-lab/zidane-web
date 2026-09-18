@@ -196,6 +196,9 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
   const [showSkill, setShowSkill] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // A template whose value names carry `{NAME}` is meant to be added once per target,
+  // so the name is load-bearing rather than cosmetic.
+  const perHost = template.inputs.some((input) => input.key.includes("{NAME}"));
 
   async function save() {
     setError(null);
@@ -246,7 +249,12 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
     <ErrorNotice error={error} />
 
     <Card>
-      <Field label="Name" help={<>Letters, digits, <code>_</code>, <code>.</code> and <code>-</code>. This is the folder name on an agent, and what <code>$name</code> invokes.</>}>
+      <Field
+        label="Name"
+        help={perHost
+          ? <>This one can be added once per host, and the name separates them — call it after the host, such as <code>labs</code>. Its values are named from it (<code>GIT_LABS_HOST</code>), so two never collide.</>
+          : <>Letters, digits, <code>_</code>, <code>.</code> and <code>-</code>. This is the folder name on an agent, and what <code>$name</code> invokes.</>}
+      >
         <input value={name} onChange={(event) => setName(event.target.value)} placeholder={template.template} />
       </Field>
       <Field

@@ -184,6 +184,7 @@ export const OTHER = "More connectors";
 
 /** The service icon for a template: its own, then its category's, then a fallback. */
 const TEMPLATE_ICONS: Record<string, string> = {
+  "git-ssh": "key",
   github: "git",
   jira: "check",
   confluence: "book",
