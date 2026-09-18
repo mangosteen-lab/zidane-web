@@ -20,6 +20,7 @@ describe("service marks", () => {
     expect(hasServiceMark("github")).toBe(true);
     expect(hasServiceMark("jira")).toBe(true);
     expect(hasServiceMark("confluence")).toBe(true);
+    expect(hasServiceMark("gitlab")).toBe(true);
     expect(hasServiceMark("http-bearer")).toBe(false);
     expect(hasServiceMark("")).toBe(false);
   });
@@ -46,7 +47,9 @@ describe("service marks", () => {
 
   it("carries only complete single-path marks", () => {
     for (const [name, path] of Object.entries(SERVICE_MARKS)) {
-      expect(path.startsWith("M"), `${name} starts with a move`).toBe(true);
+      // Either case: a relative moveto is as valid a start as an absolute one, and
+      // GitLab's official mark happens to use it.
+      expect(/^[Mm]/.test(path), `${name} starts with a move`).toBe(true);
       expect(path).not.toContain('"');
       expect(/[Zz]$|\d$/.test(path.trim()), `${name} ends closed`).toBe(true);
     }
