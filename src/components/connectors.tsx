@@ -14,8 +14,11 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import {
+  type AgentConnector,
   type ConnectorTemplate,
   type TemplateInput,
+  describeCheck,
+  describeExpiry,
   groupTemplates,
   iconFor,
   initialValues,
@@ -27,7 +30,7 @@ import { DEFAULT_SCOPE, type Scope, toggleAgent } from "../lib/scope";
 import { IconButton } from "./controls";
 import { Icon } from "./icons";
 import { ServiceMark, hasServiceMark } from "./serviceMarks";
-import { Card, EmptyState, ErrorNotice, Field, Modal, PageHeader, SectionHeader, Spinner } from "./ui";
+import { Card, EmptyState, ErrorNotice, Field, Modal, Outcome, PageHeader, SectionHeader, SkeletonRows, Spinner } from "./ui";
 
 type PickableAgent = { agent_id: string; name: string; online?: boolean };
 
@@ -299,4 +302,120 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
       {showSkill && <pre className="code-block">{template.content}</pre>}
     </Card>}
   </section>;
+}
+
+/**
+ * An agent's connectors: what it holds, and whether each credential still works.
+ *
+ * The account says what a connector *is*; only the agent holding the credential can say
+ * whether it works, so this is the one screen where a health check has an answer. The
+ * agent checks on its own timer and reports a transition as an event card in chat —
+ * running one here is for when somebody wants to know now.
+ */
+export function AgentConnectors({ agent, available, syncNote }: {
+  agent: { agent_id: string; online?: boolean };
+  available: boolean;
+  syncNote?: ReactNode;
+}) {
+  const [items, setItems] = useState<AgentConnector[]>([]);
+  const [checking, setChecking] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  async function load() {
+    if (!available) { setLoaded(true); return; }
+    try {
+      setError(null);
+      setItems((await api.get<{ items: AgentConnector[] }>(`/agents/${agent.agent_id}/connectors`)).items);
+    } catch (exception) {
+      setError(exception);
+    } finally {
+      setLoaded(true);
+    }
+  }
+  useEffect(() => { void load(); }, [agent.agent_id, available]);
+
+  async function verify(name: string) {
+    setChecking(name);
+    setError(null);
+    try {
+      const checked = await api.post<AgentConnector>(`/agents/${agent.agent_id}/connectors/${name}/verify`);
+      setItems((current) => current.map((item) => (item.connector_id === name ? checked : item)));
+    } catch (exception) {
+      setError(exception);
+    } finally {
+      setChecking("");
+    }
+  }
+
+  if (!available) {
+    return <Card><EmptyState
+      icon="key"
+      title={agent.online ? "This agent is too old for connectors" : "Agent offline"}
+      blurb={agent.online
+        ? "Connectors need storage version 7. Upgrade the agent and reconnect it."
+        : "A connector lives on the agent, so its credentials and health checks can only be read while it is connected."}
+      compact
+    /></Card>;
+  }
+
+  return <Card>
+    <SectionHeader
+      title="Connectors"
+      description={<>What this agent can reach, and whether each credential still works. {syncNote}</>}
+      actions={<button className="btn-secondary btn-sm" onClick={() => void load()}>
+        <Icon name="refresh" /> Refresh
+      </button>}
+    />
+    <ErrorNotice error={error} retry={load} title="Unable to read this agent's connectors." />
+    {!loaded ? <SkeletonRows columns={4} />
+      : items.length === 0
+        ? <EmptyState
+          icon="key"
+          title="No connectors yet"
+          blurb="Add one to the account and make it visible to this agent; it arrives on the next sync."
+          compact
+        />
+        : <div className="table-wrap"><table className="data-table stackable">
+          <thead><tr><th>Connector</th><th>Credential</th><th>Health check</th><th>Expiry</th><th /></tr></thead>
+          <tbody>
+            {items.map((item) => {
+              const check = describeCheck(item.status);
+              const expiry = describeExpiry(item.expiry);
+              return <tr key={item.connector_id}>
+                <td><div className="connector-row-name">
+                  {hasServiceMark(item.name) && <span className={`connector-row-mark mark-${item.name}`} aria-hidden="true">
+                    <ServiceMark template={item.name} />
+                  </span>}
+                  <span>
+                    <b>{item.title || item.name}</b>
+                    {item.description && <small className="muted ellipsis">{item.description}</small>}
+                  </span>
+                </div></td>
+                <td>{item.secret_values.length
+                  ? <div className="chip-list">{item.secret_values.map((value) => <span
+                    className="chip"
+                    key={value.key}
+                    title={value.resolved ? "A value is set on this agent" : "Declared, but nothing resolves it here"}
+                  ><Icon name={value.resolved ? "lock" : "minus"} />{value.key}</span>)}</div>
+                  : <span className="muted">None</span>}</td>
+                <td>
+                  <Outcome state={check.tone}>{check.label}</Outcome>
+                  {/* Already redacted on the agent — see `redact` in connectors.mjs. */}
+                  {item.status.detail && <div className="muted small connector-detail">{item.status.detail}</div>}
+                </td>
+                <td>{expiry ? <Outcome state={expiry.tone}>{expiry.label}</Outcome> : <span className="muted">—</span>}</td>
+                <td className="row-actions">
+                  <button
+                    className="btn-secondary btn-sm"
+                    onClick={() => void verify(item.connector_id)}
+                    disabled={Boolean(checking) || !item.verify}
+                    title={item.verify ? "Ask the agent to check this credential now" : "This connector declares no health check"}
+                  >{checking === item.connector_id ? <Spinner /> : "Check now"}</button>
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table></div>}
+  </Card>;
 }

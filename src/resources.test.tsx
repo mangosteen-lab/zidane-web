@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./lib/api";
-import { Resources } from "./main";
+import { AccountConnectors, Resources } from "./main";
 
 vi.mock("./lib/api", () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
@@ -129,7 +129,7 @@ describe("Resources", () => {
   });
 });
 
-describe("Connectors", () => {
+describe("AccountConnectors", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
 
@@ -152,7 +152,7 @@ describe("Connectors", () => {
   afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); });
 
   const mount = async () => {
-    await act(async () => { root.render(<Resources />); });
+    await act(async () => { root.render(<AccountConnectors />); });
     await act(async () => { await Promise.resolve(); });
   };
   const button = (label: string) =>
@@ -161,8 +161,6 @@ describe("Connectors", () => {
     await act(async () => { (node as HTMLElement).click(); });
     await act(async () => { await Promise.resolve(); });
   };
-  const tab = (label: string) =>
-    [...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith(label));
   const field = (label: string) =>
     [...host.querySelectorAll("label")]
       .find((node) => node.textContent?.startsWith(label))
@@ -177,7 +175,6 @@ describe("Connectors", () => {
 
   it("lists a connector with its values and where it came from", async () => {
     await mount();
-    await click(tab("Connectors"));
     expect(host.textContent).toContain("Jira");
     // A connector added from a template keeps its mark in the list.
     expect(host.querySelector(".connector-row-mark.mark-jira svg")).not.toBeNull();
@@ -194,7 +191,6 @@ describe("Connectors", () => {
 
   it("adds one from the catalog, refusing a malformed value before it is sent", async () => {
     await mount();
-    await click(tab("Connectors"));
     await click(button("Add connector"));
     expect(api.get).toHaveBeenCalledWith("/connector-catalog");
     expect(host.textContent).toContain("Search and transition issues.");
