@@ -84,6 +84,12 @@ describe("Chat", () => {
       if (path === "/threads/t1/messages") {
         return { thread: TOPIC, parent: OPENING, pending: [], items: [
           { message_id: "m2", author_type: "agent", author_id: "a1", text: "It races on the index refresh.", created: 1_760_000_100 },
+          {
+            message_id: "m3", author_type: "user", author_id: "u1", author_name: "Ada",
+            text: "@jeff can you take that one?", created: 1_760_000_200,
+            // The agent marked what it picked up, and has not answered yet.
+            reactions: { "\u{1F440}": ["a1"] },
+          },
         ] };
       }
       throw new Error(`unexpected ${path}`);
@@ -312,7 +318,7 @@ describe("Chat", () => {
       await mount({ open: { agentId: "a1", threadId: "t1" }, manage: (id: string) => { managed.push(id); } });
       // The agent's own turn is hoverable; what the account wrote is not.
       const names = [...host.querySelectorAll(".chat-author")];
-      expect(names.map((node) => node.textContent)).toEqual(["You", "jeff"]);
+      expect(names.map((node) => node.textContent)).toEqual(["You", "jeff", "You"]);
       expect(names[0].className).not.toContain("chat-identity");
 
       await hover(names[1]);
@@ -355,6 +361,31 @@ describe("Chat", () => {
     expect(dialog.textContent).toContain("Bob's");
     // Ada can bring in her own agent, and nobody else's.
     expect([...dialog.querySelectorAll("option")].map((node) => node.textContent)).toContain("jeff");
+  });
+
+  it("opens the agent's card from its name in a message, and says it picked one up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const managed: string[] = [];
+      await mount({ open: { agentId: "a1", threadId: "t1" }, manage: (id: string) => { managed.push(id); } });
+
+      // The mark the agent put on the message it is working on, named in words too.
+      const mark = host.querySelector(".reaction")!;
+      expect(mark.textContent).toContain("\u{1F440}");
+      expect(mark.getAttribute("title")).toBe("jeff is working on this");
+
+      // The same card the rail and the author line open, from the mention in the text.
+      const mention = [...host.querySelectorAll(".mention")].find((node) => node.textContent === "@jeff")!;
+      expect(mention).not.toBeUndefined();
+      await hover(mention);
+      await act(async () => { vi.advanceTimersByTime(400); });
+      const card = host.querySelector(".agent-hovercard")!;
+      expect(card.textContent).toContain("Dev agent");
+      await click([...card.querySelectorAll("button")].find((node) => node.textContent?.includes("Manage")));
+      expect(managed).toEqual(["a1"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the two sigils apart: a dollar offers skills, never a built-in", async () => {

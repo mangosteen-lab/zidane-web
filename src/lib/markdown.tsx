@@ -161,20 +161,36 @@ export function parseInline(source: string): Span[] {
  * Only in the runs that stayed text: an `@name` inside a code span is a literal, and a
  * link's label belongs to the link.
  */
-export function MentionText({ text, mentions }: { text: string; mentions?: string[] }) {
+/**
+ * @param mentionProps Handlers to hang on a mention of a given name — what makes an
+ *   `@agent` in a transcript open the same card its name opens anywhere else. The card
+ *   itself belongs to whoever knows the roster; this only marks where it was pointed at.
+ */
+export function MentionText({ text, mentions, mentionProps }: {
+  text: string; mentions?: string[];
+  mentionProps?: (name: string) => Record<string, unknown> | undefined;
+}) {
   if (!mentions?.length) return <>{text}</>;
   return <>{splitMentions(text, mentions).map((run, index) => (run.mention
-    ? <b key={index} className="mention" title={run.mention === "all" ? "Every agent in this room" : run.mention}>{run.text}</b>
+    ? <b
+        key={index}
+        className={`mention${mentionProps?.(run.mention) ? " mention-known" : ""}`}
+        title={run.mention === "all" ? "Every agent in this room" : run.mention}
+        {...(run.mention === "all" ? {} : mentionProps?.(run.mention) ?? {})}
+      >{run.text}</b>
     : <span key={index}>{run.text}</span>))}</>;
 }
 
-function Inline({ text, mentions }: { text: string; mentions?: string[] }) {
+function Inline({ text, mentions, mentionProps }: {
+  text: string; mentions?: string[];
+  mentionProps?: (name: string) => Record<string, unknown> | undefined;
+}) {
   return <>{parseInline(text).map((span, index) => {
     if (span.kind === "code") return <code key={index}>{span.text}</code>;
     if (span.kind === "strong") return <strong key={index}>{span.text}</strong>;
     if (span.kind === "em") return <em key={index}>{span.text}</em>;
     if (span.kind === "link") return <a key={index} href={span.href} target="_blank" rel="noreferrer noopener">{span.text}</a>;
-    return <MentionText key={index} text={span.text} mentions={mentions} />;
+    return <MentionText key={index} text={span.text} mentions={mentions} mentionProps={mentionProps} />;
   })}</>;
 }
 
@@ -199,25 +215,29 @@ function CodeBlock({ language, content }: { language: string; content: string })
   </div>;
 }
 
-export function Markdown({ text, mentions }: { text: string; mentions?: string[] }) {
+export function Markdown({ text, mentions, mentionProps }: {
+  text: string; mentions?: string[];
+  mentionProps?: (name: string) => Record<string, unknown> | undefined;
+}) {
+  const inline = (key: number | string, value: string) => <Inline text={value} mentions={mentions} mentionProps={mentionProps} key={key as number} />;
   return <div className="markdown">{parseMarkdown(text).map((block, index) => {
     if (block.kind === "code") return <CodeBlock key={index} language={block.language} content={block.content} />;
     if (block.kind === "table") return <div className="table-scroll" key={index}><table className="md-table">
-      <thead><tr>{block.header.map((cell, column) => <th key={column} style={{ textAlign: block.align[column] }}><Inline text={cell} mentions={mentions} /></th>)}</tr></thead>
+      <thead><tr>{block.header.map((cell, column) => <th key={column} style={{ textAlign: block.align[column] }}>{inline(0, cell)}</th>)}</tr></thead>
       <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>
-        {row.map((cell, column) => <td key={column} style={{ textAlign: block.align[column] }}><Inline text={cell} mentions={mentions} /></td>)}
+        {row.map((cell, column) => <td key={column} style={{ textAlign: block.align[column] }}>{inline(0, cell)}</td>)}
       </tr>)}</tbody>
     </table></div>;
     if (block.kind === "rule") return <hr key={index} />;
-    if (block.kind === "quote") return <blockquote key={index}><Inline text={block.text} mentions={mentions} /></blockquote>;
+    if (block.kind === "quote") return <blockquote key={index}>{inline(0, block.text)}</blockquote>;
     if (block.kind === "list") {
-      const items = block.items.map((item, position) => <li key={position}><Inline text={item} mentions={mentions} /></li>);
+      const items = block.items.map((item, position) => <li key={position}>{inline(0, item)}</li>);
       return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>;
     }
     if (block.kind === "heading") {
       const Tag = `h${Math.min(block.level + 2, 6)}` as keyof JSX.IntrinsicElements;
-      return <Tag key={index}><Inline text={block.text} mentions={mentions} /></Tag>;
+      return <Tag key={index}>{inline(0, block.text)}</Tag>;
     }
-    return <p key={index}><Inline text={block.text} mentions={mentions} /></p>;
+    return <p key={index}>{inline(0, block.text)}</p>;
   })}</div>;
 }

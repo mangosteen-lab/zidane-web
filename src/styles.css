@@ -1676,3 +1676,16 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
 .people-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
 .people-list li { flex-wrap: nowrap; min-height: 32px; }
 .people-list li b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Who picked a message up: the mark an agent puts on what it is working on. */
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.reaction {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface-2); font-size: var(--text-base); line-height: 1.5;
+}
+.reaction b { font-size: var(--text-sm); color: var(--muted); }
+/* A mention that names somebody this account can look into opens a card, so it reads as
+   something you can press rather than as emphasis. */
+.mention-known { cursor: pointer; }
+.mention-known:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }

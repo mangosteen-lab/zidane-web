@@ -80,6 +80,8 @@ type Message = {
   message_id: string; author_type: string; author_id: string; text: string; created: number;
   /** Who wrote it, when a person did — a shared room has more than one. */
   author_name?: string | null;
+  /** Emoji to the agents that put them there: today, who is working on this message. */
+  reactions?: Record<string, string[]>;
   thread?: Thread | null;
   // Set only on a message the control plane generated — today, a scheduled run's report.
   kind?: string | null; outcome?: string | null; subject?: string | null; duration?: string | null;
@@ -212,8 +214,12 @@ type Post = {
  * rather than as speech: nobody wrote it, and in a long history the thing you are
  * looking for is usually the run that failed, not the sentence about it.
  */
-function MessageBody({ message, mentions }: { message: Message; mentions: string[] }) {
-  if (message.kind === "task_report") return <TaskEvent message={message} mentions={mentions} />;
+function MessageBody({ message, mentions, mentionProps }: {
+  message: Message; mentions: string[];
+  /** What makes an `@agent` in the text open the card its name opens anywhere else. */
+  mentionProps?: (name: string) => Record<string, unknown> | undefined;
+}) {
+  if (message.kind === "task_report") return <TaskEvent message={message} mentions={mentions} mentionProps={mentionProps} />;
   // A command is stored as it was typed and resolved on the agent, so it is still here
   // to be shown — as the instruction it is, rather than as stray text.
   const command = message.author_type === "user" ? splitCommand(message.text) : null;
@@ -225,15 +231,18 @@ function MessageBody({ message, mentions }: { message: Message; mentions: string
       <Icon name="spark" />{command.sigil}{command.name}
     </span>}
     {command
-      ? <MentionText text={command.rest} mentions={mentions} />
+      ? <MentionText text={command.rest} mentions={mentions} mentionProps={mentionProps} />
       : message.author_type === "user"
-        ? <MentionText text={message.text} mentions={mentions} />
-        : <Markdown text={message.text} mentions={mentions} />}
+        ? <MentionText text={message.text} mentions={mentions} mentionProps={mentionProps} />
+        : <Markdown text={message.text} mentions={mentions} mentionProps={mentionProps} />}
   </div>;
 }
 
 /** A scheduled run's report: its outcome in the edge, its own report inside. */
-function TaskEvent({ message, mentions }: { message: Message; mentions: string[] }) {
+function TaskEvent({ message, mentions, mentionProps }: {
+  message: Message; mentions: string[];
+  mentionProps?: (name: string) => Record<string, unknown> | undefined;
+}) {
   const failed = message.outcome === "error";
   // The headline is the first line the server wrote; the report is everything after it.
   const [headline, ...rest] = message.text.split("\n");
@@ -246,7 +255,7 @@ function TaskEvent({ message, mentions }: { message: Message; mentions: string[]
     </div>
     {message.subject && <div className="task-event-subject">{message.subject}</div>}
     <div className="chat-text">{report
-      ? <Markdown text={report} mentions={mentions} />
+      ? <Markdown text={report} mentions={mentions} mentionProps={mentionProps} />
       : <span className="muted small">{headline}</span>}</div>
   </div>;
 }
@@ -774,6 +783,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
   const { reach: agents, detail, shared } = useReach(own, room);
   const people = useMemo(() => detail?.members ?? [], [detail]);
   const mentions = useMentions(agents, people);
+  const mentioned = useMentionHover(own, manage);
   const commands = useCommands(useSkills(useMemo(
     // Skills are read from the agent through its owner, so only your own agents offer theirs.
     () => (agent ? [agent.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
@@ -830,7 +840,8 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
     text: message.text,
     active: showing(message),
     body: <>
-      <MessageBody message={message} mentions={mentionNames} />
+      <MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.props} />
+      <Reactions message={message} nameOf={(id) => names[id] ?? "An agent"} />
       <TopicMeta message={message} active={showing(message)} onOpen={() => void open(message)} />
     </>,
   }));
@@ -866,6 +877,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
         </>} />;
 
   return <section className="card chat-main">
+    {mentioned.card}
     {header}
     <div className="chat-body">
       <ChatStream posts={posts} streamRef={log} manage={manage} onOpen={(message) => void open(message)}
@@ -956,6 +968,7 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   const { reach: agents, detail } = useReach(own, room);
   const people = useMemo(() => detail?.members ?? [], [detail]);
   const mentions = useMentions(agents, people);
+  const mentioned = useMentionHover(own, manage);
   const commands = useCommands(useSkills(useMemo(
     // Skills are read from the agent through its owner, so only your own agents offer theirs.
     () => (owner ? [owner.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
@@ -1057,12 +1070,14 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
       time: state.parent.created,
       message: state.parent,
       text: state.parent.text,
-      body: <MessageBody message={state.parent} mentions={mentionNames} />,
+      body: <><MessageBody message={state.parent} mentions={mentionNames} mentionProps={mentioned.props} />
+        <Reactions message={state.parent} nameOf={(id) => names[id] ?? "An agent"} /></>,
     }] : []),
     ...visible.map((message) => ({
       id: message.message_id, author: author(message), agent: wroteIt(message), face: faceOf(message),
       time: message.created, message, text: message.text,
-      body: <MessageBody message={message} mentions={mentionNames} />,
+      body: <><MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.props} />
+        <Reactions message={message} nameOf={(id) => names[id] ?? "An agent"} /></>,
     })),
   ];
   // Every reply still being written — in a room, several agents can be answering at once.
@@ -1083,6 +1098,7 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   const offline = owner && !owner.online;
   const title = state.thread?.title ?? "Conversation";
   return <section className={`card chat-main${panel ? " chat-thread" : ""}`} aria-label={`Conversation: ${title}`}>
+    {mentioned.card}
     <ChatHeader
       title={title}
       avatar={panel
@@ -1120,7 +1136,7 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
         placeholder={offline ? `${owner?.name} is offline` : `Reply in ${title}`}
         hint={offline
           ? "Agent is offline — replies wait until it reconnects"
-          : <><b>$</b> runs a skill · <b>\</b> a built-in · <b>Enter</b> sends · <b>Shift+Enter</b> adds a line</>}
+          : <><b>$</b> runs a skill · <b>\</b> a built-in · {room ? <>a reply goes to whoever answered last · </> : null}<b>Enter</b> sends</>}
       />
     </div>
   </section>;
@@ -1309,6 +1325,65 @@ function useAgentHover(agent?: Agent, manage?: (agentId: string) => void) {
       release={() => hide(HOVERCARD_CLOSE_MS)}
     /> : null,
   };
+}
+
+/**
+ * The card an `@agent` in a transcript opens.
+ *
+ * `useAgentHover` is per agent, and a message can name several — so this one is per
+ * stream and keyed by the name under the pointer. Only agents this account owns get a
+ * card: it reads telemetry and offers Manage, and somebody else's agent in a shared room
+ * is not the account's to look into. Everything else keeps the plain name tooltip.
+ */
+function useMentionHover(own: Agent[], manage?: (agentId: string) => void) {
+  const [open, setOpen] = useState<{ agent: Agent; anchor: DOMRect } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stop = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
+  useEffect(() => stop, []);
+  const show = (agent: Agent, element: Element, delay: number) => {
+    const anchor = element.getBoundingClientRect();
+    stop();
+    timer.current = setTimeout(() => setOpen({ agent, anchor }), delay);
+  };
+  const hide = (delay: number) => { stop(); timer.current = setTimeout(() => setOpen(null), delay); };
+  const dismiss = () => { stop(); setOpen(null); };
+
+  return {
+    props: (name: string) => {
+      const agent = manage && own.find((item) => item.name.toLowerCase() === name.toLowerCase());
+      if (!agent) return undefined;
+      return {
+        tabIndex: 0,
+        onMouseEnter: (event: React.MouseEvent) => show(agent, event.currentTarget, HOVERCARD_OPEN_MS),
+        onMouseLeave: () => hide(HOVERCARD_CLOSE_MS),
+        onFocus: (event: React.FocusEvent) => show(agent, event.currentTarget, 0),
+        onBlur: () => hide(HOVERCARD_CLOSE_MS),
+        onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Escape") dismiss(); },
+      };
+    },
+    card: open ? <AgentHoverCard
+      agent={open.agent}
+      anchor={open.anchor}
+      manage={() => { dismiss(); manage!(open.agent.agent_id); }}
+      hold={stop}
+      release={() => hide(HOVERCARD_CLOSE_MS)}
+    /> : null,
+  };
+}
+
+/** Who has picked a message up, as they mark it themselves. */
+function Reactions({ message, nameOf }: { message: Message; nameOf: (agentId: string) => string }) {
+  const marks = Object.entries(message.reactions ?? {}).filter(([, who]) => who.length);
+  if (!marks.length) return null;
+  return <div className="reactions">{marks.map(([emoji, who]) => <span
+    key={emoji}
+    className="reaction"
+    title={`${who.map(nameOf).join(", ")} ${who.length === 1 ? "is" : "are"} working on this`}
+  >
+    <span aria-hidden="true">{emoji}</span>
+    <span className="sr-only">{who.map(nameOf).join(", ")} working on this</span>
+    {who.length > 1 && <b>{who.length}</b>}
+  </span>)}</div>;
 }
 
 /** A rail row for an agent, with its card on hover. */
