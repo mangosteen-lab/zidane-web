@@ -355,19 +355,28 @@ export function RoomPeople({ roomId, ownAgents, onClose, changed, left }: {
   const present = new Set(room?.agents.map((item) => item.agent_id));
   const addable = ownAgents.filter((item) => !present.has(item.agent_id));
 
+  // The organization's own room: its members are the organization's, so they are not
+  // added or taken out here. Agents still are — each person brings in their own.
+  const everybody = Boolean(room?.is_default);
   return <Modal title={room ? <>#{room.name}</> : "Room"} width="lg" onClose={onClose}
-    description="Everyone here can read every conversation in the room and mention any agent in it."
+    description={everybody
+      ? "Everyone in the organization is in this room, and can mention any agent in it."
+      : "Everyone here can read every conversation in the room and mention any agent in it."}
     footer={<button className="btn-primary" onClick={onClose}>Done</button>}>
     <ErrorNotice error={error} />
     {!room ? <Spinner label="Loading the room" /> : <div className="stack">
-      <SectionHeader level={3} title={plural(room.members.length, "member")} />
+      <SectionHeader
+        level={3}
+        title={plural(room.members.length, "member")}
+        description={everybody ? "Everybody joins when they join the organization, and leaves when they leave it." : undefined}
+      />
       <ul className="people-list">{room.members.map((item) => <li key={item.user_id} className="row">
         <Avatar name={item.display_name} size="sm" />
         <b>{item.display_name}</b>
         {item.user_id === me?.user_id && <span className="muted small">you</span>}
         {item.is_owner && <Badge tone="accent">Owner</Badge>}
         <span className="grow" />
-        {!item.is_owner && (item.user_id === me?.user_id || room.can_manage) && <button className="btn-ghost btn-sm" onClick={() => confirm.ask({
+        {!everybody && !item.is_owner && (item.user_id === me?.user_id || room.can_manage) && <button className="btn-ghost btn-sm" onClick={() => confirm.ask({
           title: item.user_id === me?.user_id ? "Leave this room?" : "Remove from this room?",
           name: item.display_name, confirm: item.user_id === me?.user_id ? "Leave room" : "Remove",
           blurb: `${item.user_id === me?.user_id ? "Your" : "Their"} agents leave the room too, and no longer answer here.`,
@@ -378,7 +387,7 @@ export function RoomPeople({ roomId, ownAgents, onClose, changed, left }: {
           },
         })}>{item.user_id === me?.user_id ? "Leave" : "Remove"}</button>}
       </li>)}</ul>
-      <div className="row">
+      {!everybody && <div className="row">
         <select value={invitee} onChange={(event) => setInvitee(event.target.value)} aria-label="Invite a member" disabled={!invitable.length}>
           <option value="">{invitable.length ? "Invite somebody from the organization…" : "Everyone in the organization is here"}</option>
           {invitable.map((item) => <option key={item.user_id} value={item.user_id}>{item.display_name}</option>)}
@@ -387,7 +396,7 @@ export function RoomPeople({ roomId, ownAgents, onClose, changed, left }: {
           () => api.post(`/rooms/${roomId}/members`, { user_id: invitee }).then(() => setInvitee("")),
           "Member invited",
         )}>Invite</button>
-      </div>
+      </div>}
 
       <SectionHeader level={3} title={plural(room.agents.length, "agent")} />
       {room.agents.length ? <ul className="people-list">{room.agents.map((item) => <li key={item.agent_id} className="row">

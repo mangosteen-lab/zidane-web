@@ -827,7 +827,9 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
         </>} />
     : <ChatHeader
         title={room?.name ?? "Room"} hash
-        badge={shared ? <Badge tone="accent" title="Shared with your organization">Shared</Badge> : undefined}
+        badge={shared ? <Badge tone="accent" title={room?.is_default
+          ? "Everyone in the organization is in this room"
+          : "Shared with your organization"}>{room?.is_default ? "Everyone" : "Shared"}</Badge> : undefined}
         topic={shared
           ? <>{plural(detail?.members.length ?? room?.member_count ?? 1, "member")} · {plural(agents.length, "agent")} <span className="dim">· everyone here can read every conversation</span></>
           : <>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
@@ -1604,7 +1606,9 @@ export function Chat({ manage, open }: {
         </div>
         {shownRooms.map((item) => <button key={item.room_id} className={`rail-item ${activeRoom?.room_id === item.room_id ? "active" : ""}`} onClick={() => choose({ kind: "room", id: item.room_id })}>
           <span className="hash">#</span><span className="label">{item.name}</span>
-          {item.org_id && <span className="rail-shared" title={`Shared · ${plural(item.member_count ?? 1, "member")}`} aria-label="Shared with your organization"><Icon name="agents" /></span>}
+          {item.org_id && <span className="rail-shared" title={item.is_default
+            ? `Everyone in the organization · ${plural(item.member_count ?? 1, "member")}`
+            : `Shared · ${plural(item.member_count ?? 1, "member")}`} aria-label="Shared with your organization"><Icon name="agents" /></span>}
           <Unread count={unread(`room:${item.room_id}`)} />
         </button>)}
         {!shownRooms.length && <div className="rail-empty">{filter ? "No matching room." : "No rooms yet."}</div>}

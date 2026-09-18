@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
 import { forgetMe, inviteCode, inviteLink, personLabel } from "../lib/org";
-import { AgentActivity, JoinOrganization, Organization } from "./organization";
+import { AgentActivity, JoinOrganization, Organization, RoomPeople } from "./organization";
 import { ToastProvider } from "./toast";
 
 vi.mock("../lib/api", () => ({
@@ -128,6 +128,53 @@ describe("organization screens", () => {
     expect(opens.length).toBe(1);
     await click(opens[0]);
     expect(opened).toEqual([["r3", "t9"]]);
+  });
+});
+
+describe("the room everybody in an organization is in", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+  const ROOM = {
+    room_id: "r0", name: "All members", is_default: true, org_id: "o1", owner_id: "u1",
+    member_count: 2, agent_ids: [], created: 1, can_manage: true,
+    members: [
+      { user_id: "u1", display_name: "Ada", is_owner: true },
+      { user_id: "u2", display_name: "Bob", is_owner: false },
+    ],
+    agents: [],
+  };
+
+  beforeEach(() => {
+    forgetMe();
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/users/me") return ME;
+      if (path === "/rooms/r0") return ROOM;
+      if (path === "/org/members") return { items: [
+        { user_id: "u1", display_name: "Ada", role: "admin", status: "active", created: 1, joined: 1 },
+        { user_id: "u2", display_name: "Bob", role: "member", status: "active", created: 1, joined: 1 },
+        { user_id: "u3", display_name: "Cy", role: "member", status: "active", created: 1, joined: 1 },
+      ] };
+      throw new Error(`unexpected ${path}`);
+    });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); });
+
+  it("is not edited a person at a time, but still takes your agents", async () => {
+    await act(async () => {
+      root.render(<ToastProvider><RoomPeople roomId="r0" ownAgents={[{ agent_id: "a1", name: "jeff" }]}
+        onClose={() => undefined} changed={() => undefined} left={() => undefined} /></ToastProvider>);
+    });
+    await act(async () => { await Promise.resolve(); });
+    const dialog = document.body.querySelector(".modal")!;
+    expect(dialog.textContent).toContain("Everyone in the organization is in this room");
+    // Even its owner, who may manage any other room, has nobody to remove or invite here.
+    expect([...dialog.querySelectorAll("button")].some((node) => node.textContent === "Remove")).toBe(false);
+    expect([...dialog.querySelectorAll("button")].some((node) => node.textContent === "Invite")).toBe(false);
+    // Agents are still each person's own to bring in.
+    expect([...dialog.querySelectorAll("option")].map((node) => node.textContent)).toContain("jeff");
   });
 });
 
