@@ -38,6 +38,8 @@ type Agent = {
   capacity: number; status: string; online: boolean; working?: boolean; last_seen: number;
   capabilities: Record<string, unknown>; telemetry?: Record<string, any>;
   icon?: AgentIcon | null;
+  /** Set on an agent in a shared room that this account does not own. */
+  owner?: { user_id: string; display_name: string };
 };
 type SecretValue = { key: string; configured: boolean };
 type ConfigMap = Scope & {
@@ -279,27 +281,24 @@ function CopyMessage({ text }: { text: string }) {
  * the name are in different corners of the block, and a hook per message is what lets
  * both of them open the one card.
  */
-function ChatPost({ post, grouped, onOpen, manage }: {
+function ChatPost({ post, grouped, onOpen, hoverProps }: {
   post: Post; grouped: boolean; onOpen?: (message: Message) => void;
-  manage?: (agentId: string) => void;
+  /** What opens the card for whoever wrote this, where there is one to open. */
+  hoverProps?: (post: Post) => Record<string, unknown> | undefined;
 }) {
-  const hover = useAgentHover(post.agent, manage);
-  const named = Boolean(post.agent && manage);
+  const hover = hoverProps?.(post);
+  const named = Boolean(hover);
   return <div className={`chat-msg ${grouped ? "grouped" : ""} ${post.active ? "open" : ""}`}>
     <div className="chat-gutter">
       {grouped
         ? <span className="chat-hover-time">{clockTime(post.time)}</span>
-        : <span className={named ? "chat-identity" : undefined} {...hover.trigger}>
+        : <span className={named ? "chat-identity" : undefined} {...hover}>
             {post.agent || post.face ? <AgentAvatar agent={post.agent ?? post.face} /> : <Avatar name={post.author} />}
           </span>}
     </div>
     <div>
       {!grouped && <div className="chat-meta">
-        <span
-          className={`chat-author ${named ? "chat-identity" : ""}`}
-          tabIndex={named ? 0 : undefined}
-          {...hover.trigger}
-        >{post.author}</span>
+        <span className={`chat-author ${named ? "chat-identity" : ""}`} {...hover}>{post.author}</span>
         <span className="chat-time" title={exactTime(post.time)}>{clockTime(post.time)}</span>
       </div>}
       {post.body}
@@ -309,17 +308,16 @@ function ChatPost({ post, grouped, onOpen, manage }: {
       {onOpen && <button className="msg-action" onClick={() => onOpen(post.message!)} title="Open this conversation" aria-label="Open this conversation"><Icon name="thread" /></button>}
       <CopyMessage text={post.text ?? post.message.text} />
     </div>}
-    {hover.card}
   </div>;
 }
 
-function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen, manage }: {
+function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen, hoverProps }: {
   posts: Post[]; empty: ReactNode; streamRef?: React.Ref<HTMLDivElement>; onScroll?: () => void;
   trailing?: ReactNode;
   /** Set on a list of conversations: a row is a door into the one it belongs to. */
   onOpen?: (message: Message) => void;
-  /** Set where an agent's card is worth offering: what its Manage button does. */
-  manage?: (agentId: string) => void;
+  /** What opens the card for whoever wrote a post; the card itself belongs to the page. */
+  hoverProps?: (post: Post) => Record<string, unknown> | undefined;
 }) {
   if (!posts.length) return <div className="chat-stream" ref={streamRef} onScroll={onScroll}><div className="chat-blank">{empty}{trailing}</div></div>;
   return <div className="chat-stream" ref={streamRef} onScroll={onScroll}>
@@ -330,7 +328,7 @@ function ChatStream({ posts, empty, streamRef, onScroll, trailing, onOpen, manag
       const grouped = !divider && sameBlock(previous, post);
       return <Fragment key={post.id}>
         {divider && <div className="chat-day"><span>{dayLabel(post.time)}</span></div>}
-        <ChatPost post={post} grouped={grouped} onOpen={onOpen} manage={manage} />
+        <ChatPost post={post} grouped={grouped} onOpen={onOpen} hoverProps={hoverProps} />
       </Fragment>;
     })}
     {trailing}
@@ -727,7 +725,7 @@ function useReach(own: Agent[], room: Room | undefined): { reach: Agent[]; detai
     const mine = new Map(own.map((agent) => [agent.agent_id, agent]));
     return (detail?.agents ?? []).map((item) => mine.get(item.agent_id) ?? {
       agent_id: item.agent_id, name: item.name, description: item.description, icon: item.icon,
-      online: item.online, status: item.online ? "ONLINE" : "OFFLINE",
+      online: item.online, status: item.online ? "ONLINE" : "OFFLINE", owner: item.owner,
       agent_version: "", capacity: 0, last_seen: 0, capabilities: {},
     });
   }, [own, detail, shared]);
@@ -783,7 +781,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
   const { reach: agents, detail, shared } = useReach(own, room);
   const people = useMemo(() => detail?.members ?? [], [detail]);
   const mentions = useMentions(agents, people);
-  const mentioned = useMentionHover(own, manage);
+  const mentioned = useStreamHover({ own, agents, people, me: me?.user_id, manage });
   const commands = useCommands(useSkills(useMemo(
     // Skills are read from the agent through its owner, so only your own agents offer theirs.
     () => (agent ? [agent.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
@@ -840,7 +838,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
     text: message.text,
     active: showing(message),
     body: <>
-      <MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.props} />
+      <MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.forName} />
       <Reactions message={message} nameOf={(id) => names[id] ?? "An agent"} />
       <TopicMeta message={message} active={showing(message)} onOpen={() => void open(message)} />
     </>,
@@ -880,7 +878,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
     {mentioned.card}
     {header}
     <div className="chat-body">
-      <ChatStream posts={posts} streamRef={log} manage={manage} onOpen={(message) => void open(message)}
+      <ChatStream posts={posts} streamRef={log} hoverProps={mentioned.forPost} onOpen={(message) => void open(message)}
         empty={!loaded ? <Spinner label="Loading conversations" />
           : needle ? <>Nothing here matches “{find.trim()}”.</>
           : <div className="chat-start">
@@ -968,7 +966,7 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   const { reach: agents, detail } = useReach(own, room);
   const people = useMemo(() => detail?.members ?? [], [detail]);
   const mentions = useMentions(agents, people);
-  const mentioned = useMentionHover(own, manage);
+  const mentioned = useStreamHover({ own, agents, people, me: me?.user_id, manage });
   const commands = useCommands(useSkills(useMemo(
     // Skills are read from the agent through its owner, so only your own agents offer theirs.
     () => (owner ? [owner.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
@@ -1070,13 +1068,13 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
       time: state.parent.created,
       message: state.parent,
       text: state.parent.text,
-      body: <><MessageBody message={state.parent} mentions={mentionNames} mentionProps={mentioned.props} />
+      body: <><MessageBody message={state.parent} mentions={mentionNames} mentionProps={mentioned.forName} />
         <Reactions message={state.parent} nameOf={(id) => names[id] ?? "An agent"} /></>,
     }] : []),
     ...visible.map((message) => ({
       id: message.message_id, author: author(message), agent: wroteIt(message), face: faceOf(message),
       time: message.created, message, text: message.text,
-      body: <><MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.props} />
+      body: <><MessageBody message={message} mentions={mentionNames} mentionProps={mentioned.forName} />
         <Reactions message={message} nameOf={(id) => names[id] ?? "An agent"} /></>,
     })),
   ];
@@ -1120,7 +1118,7 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
         {panel && <IconButton icon="cross" label="Close conversation" onClick={back} />}
       </>} />
     <div className="chat-body">
-      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} manage={manage}
+      <ChatStream posts={posts} streamRef={log} onScroll={trackScroll} hoverProps={mentioned.forPost}
         empty={loaded ? <>Nothing here matches “{find.trim()}”.</> : <Spinner label="Loading conversation" />} />
       <JumpToLatest show={behind} onClick={toLatest} />
     </div>
@@ -1226,7 +1224,9 @@ function NewRoomDialog({ onClose, onCreate, orgName }: {
  * inside it would be clipped by its own container.
  */
 function AgentHoverCard({ agent, anchor, manage, hold, release }: {
-  agent: Agent; anchor: DOMRect; manage: () => void; hold: () => void; release: () => void;
+  agent: Agent; anchor: DOMRect; hold: () => void; release: () => void;
+  /** Absent for an agent this account does not own: there is no page to manage it on. */
+  manage?: () => void;
 }) {
   const card = useRef<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
@@ -1245,6 +1245,9 @@ function AgentHoverCard({ agent, anchor, manage, hold, release }: {
 
   const telemetry = agent.telemetry ?? {};
   const used = Number(telemetry.capacity_used ?? 0);
+  // Somebody else's agent in a shared room: it is theirs to run, and its load, its model
+  // and its machine are not this account's to read. What the room knows, the card says.
+  const theirs = !manage;
   return <div
     ref={card}
     className="agent-hovercard"
@@ -1262,20 +1265,78 @@ function AgentHoverCard({ agent, anchor, manage, hold, release }: {
       </div>
     </div>
     <div className="muted small ellipsis-2">{agent.description || "No description"}</div>
-    <dl className="hovercard-facts">
+    {theirs && <dl className="hovercard-facts">
+      <dt>Owner</dt><dd className="ellipsis">{agent.owner?.display_name ?? "Another member"}</dd>
+    </dl>}
+    {!theirs && <dl className="hovercard-facts">
       <dt>Model</dt><dd><ModelChip telemetry={telemetry} /></dd>
       <dt>Sessions</dt><dd><div className="sessions">
         <b>{used} / {agent.capacity}</b>
         <span className="meter"><span style={{ width: `${Math.min(100, (used / Math.max(1, agent.capacity)) * 100)}%` }} /></span>
       </div></dd>
       <dt>Last seen</dt><dd className="muted" title={exactTime(agent.last_seen)}>{formatAgo(agent.last_seen)}</dd>
-    </dl>
-    <div className="usage-stack">
+    </dl>}
+    {!theirs && <div className="usage-stack">
       <UsageMeter compact label="CPU" percent={telemetry.cpu_percent} />
       <UsageMeter compact label="MEM" used={telemetry.rss_bytes} total={telemetry.memory_total_bytes} />
       <UsageMeter compact label="DISK" used={telemetry.disk_used_bytes} total={telemetry.disk_total_bytes} />
+    </div>}
+    {manage && <button className="btn-secondary btn-sm" onClick={manage}><Icon name="sliders" /> Manage</button>}
+  </div>;
+}
+
+/**
+ * The same card for a person: who they are, and what they are here.
+ *
+ * People have no presence — the console knows when an agent is connected, and nothing at
+ * all about whether somebody is at their desk — so what it says is what is true: their
+ * standing in the organization, whether the room is theirs, and which agents in it are.
+ * Inventing an online dot for a person would be a worse answer than none.
+ */
+function PersonHoverCard({ person, agents, you, anchor, hold, release }: {
+  person: RoomMember; agents: Agent[]; you: boolean; anchor: DOMRect;
+  hold: () => void; release: () => void;
+}) {
+  const card = useRef<HTMLDivElement | null>(null);
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  useLayoutEffect(() => {
+    const box = card.current?.getBoundingClientRect();
+    if (!box) return;
+    const gap = 8;
+    const right = anchor.right + gap;
+    const left = right + box.width > window.innerWidth - gap
+      ? Math.max(gap, anchor.left - box.width - gap)
+      : right;
+    setPlace({ top: Math.max(gap, Math.min(anchor.top - 6, window.innerHeight - box.height - gap)), left });
+  }, [anchor, person.user_id]);
+
+  const theirs = agents.filter((agent) => agent.owner?.user_id === person.user_id || (you && !agent.owner));
+  return <div
+    ref={card}
+    className="agent-hovercard"
+    role="dialog"
+    aria-label={`${person.display_name} details`}
+    style={place ? { top: place.top, left: place.left } : { top: 0, left: 0, visibility: "hidden" }}
+    onMouseEnter={hold}
+    onMouseLeave={release}
+  >
+    <div className="row" style={{ flexWrap: "nowrap" }}>
+      <Avatar name={person.display_name} />
+      <div className="row-name">
+        <b className="ellipsis">{person.display_name}</b>
+        <span className="row">
+          {you && <Badge tone="info">You</Badge>}
+          {person.role === "admin" && <Badge tone="accent">Admin</Badge>}
+          {person.is_owner && <Badge tone="neutral">Room owner</Badge>}
+        </span>
+      </div>
     </div>
-    <button className="btn-secondary btn-sm" onClick={manage}><Icon name="sliders" /> Manage</button>
+    <dl className="hovercard-facts">
+      <dt>In this room</dt><dd className="muted">{person.is_owner ? "Owner" : "Member"}</dd>
+      <dt>Agents here</dt><dd className="muted">{theirs.length
+        ? theirs.map((agent) => `@${agent.name}`).join(", ")
+        : "None"}</dd>
+    </dl>
   </div>;
 }
 
@@ -1328,46 +1389,91 @@ function useAgentHover(agent?: Agent, manage?: (agentId: string) => void) {
 }
 
 /**
- * The card an `@agent` in a transcript opens.
+ * Every card a conversation opens: on an agent, on a person, from an avatar, an author
+ * line, or a mention in the text.
  *
- * `useAgentHover` is per agent, and a message can name several — so this one is per
- * stream and keyed by the name under the pointer. Only agents this account owns get a
- * card: it reads telemetry and offers Manage, and somebody else's agent in a shared room
- * is not the account's to look into. Everything else keeps the plain name tooltip.
+ * `useAgentHover` is per agent, and one stream names many of both — so this is per
+ * stream and keyed by whoever is under the pointer. Anybody named in a room can be
+ * looked at; what the card then says depends on what this account is entitled to know.
  */
-function useMentionHover(own: Agent[], manage?: (agentId: string) => void) {
-  const [open, setOpen] = useState<{ agent: Agent; anchor: DOMRect } | null>(null);
+type HoverSubject = { agent: Agent } | { person: RoomMember };
+
+function useStreamHover({ own, agents, people, me, manage }: {
+  /** This account's own agents: the ones whose card carries telemetry and Manage. */
+  own: Agent[];
+  /** Everyone answering in this conversation, this account's and other people's. */
+  agents: Agent[];
+  people: RoomMember[];
+  me?: string;
+  manage?: (agentId: string) => void;
+}) {
+  const [open, setOpen] = useState<{ subject: HoverSubject; anchor: DOMRect } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stop = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
   useEffect(() => stop, []);
-  const show = (agent: Agent, element: Element, delay: number) => {
+  const show = (subject: HoverSubject, element: Element, delay: number) => {
     const anchor = element.getBoundingClientRect();
     stop();
-    timer.current = setTimeout(() => setOpen({ agent, anchor }), delay);
+    timer.current = setTimeout(() => setOpen({ subject, anchor }), delay);
   };
   const hide = (delay: number) => { stop(); timer.current = setTimeout(() => setOpen(null), delay); };
   const dismiss = () => { stop(); setOpen(null); };
 
+  const trigger = (subject: HoverSubject) => ({
+    tabIndex: 0,
+    onMouseEnter: (event: React.MouseEvent) => show(subject, event.currentTarget, HOVERCARD_OPEN_MS),
+    onMouseLeave: () => hide(HOVERCARD_CLOSE_MS),
+    onFocus: (event: React.FocusEvent) => show(subject, event.currentTarget, 0),
+    onBlur: () => hide(HOVERCARD_CLOSE_MS),
+    onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Escape") dismiss(); },
+  });
+
+  /** Whoever this post is by: the agent that wrote it, or the person who did. */
+  function forPost(post: Post) {
+    const agent = post.agent ?? post.face;
+    if (agent && "agent_id" in agent) {
+      const known = agents.find((item) => item.agent_id === agent.agent_id)
+        ?? own.find((item) => item.agent_id === agent.agent_id);
+      if (known) return trigger({ agent: known });
+    }
+    const person = post.message?.author_type === "user"
+      ? people.find((item) => item.user_id === post.message?.author_id)
+      : undefined;
+    return person ? trigger({ person }) : undefined;
+  }
+
+  /** Whoever an `@name` in the text names. An agent of that name wins, as dispatch does. */
+  function forName(name: string) {
+    const agent = agents.find((item) => item.name.toLowerCase() === name.toLowerCase())
+      ?? own.find((item) => item.name.toLowerCase() === name.toLowerCase());
+    if (agent) return trigger({ agent });
+    const person = people.find((item) => item.display_name.toLowerCase() === name.toLowerCase());
+    return person ? trigger({ person }) : undefined;
+  }
+
+  const subject = open?.subject;
+  const owned = subject && "agent" in subject
+    && own.some((item) => item.agent_id === subject.agent.agent_id);
   return {
-    props: (name: string) => {
-      const agent = manage && own.find((item) => item.name.toLowerCase() === name.toLowerCase());
-      if (!agent) return undefined;
-      return {
-        tabIndex: 0,
-        onMouseEnter: (event: React.MouseEvent) => show(agent, event.currentTarget, HOVERCARD_OPEN_MS),
-        onMouseLeave: () => hide(HOVERCARD_CLOSE_MS),
-        onFocus: (event: React.FocusEvent) => show(agent, event.currentTarget, 0),
-        onBlur: () => hide(HOVERCARD_CLOSE_MS),
-        onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Escape") dismiss(); },
-      };
-    },
-    card: open ? <AgentHoverCard
-      agent={open.agent}
-      anchor={open.anchor}
-      manage={() => { dismiss(); manage!(open.agent.agent_id); }}
-      hold={stop}
-      release={() => hide(HOVERCARD_CLOSE_MS)}
-    /> : null,
+    forPost,
+    forName,
+    card: !open || !subject ? null
+      : "agent" in subject
+        ? <AgentHoverCard
+            agent={subject.agent}
+            anchor={open.anchor}
+            manage={owned && manage ? () => { dismiss(); manage(subject.agent.agent_id); } : undefined}
+            hold={stop}
+            release={() => hide(HOVERCARD_CLOSE_MS)}
+          />
+        : <PersonHoverCard
+            person={subject.person}
+            agents={agents}
+            you={subject.person.user_id === me}
+            anchor={open.anchor}
+            hold={stop}
+            release={() => hide(HOVERCARD_CLOSE_MS)}
+          />,
   };
 }
 

@@ -388,6 +388,38 @@ describe("Chat", () => {
     }
   });
 
+  it("says what it knows about somebody else's agent, and about a person", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await mount({ open: { roomId: "r3" } });
+      // Bob's agent: name, presence and description, with no telemetry to read and no
+      // page to manage it on — it is not this account's agent.
+      const mention = [...host.querySelectorAll(".mention")].find((node) => node.textContent === "@reviewer")!;
+      await hover(mention);
+      await act(async () => { vi.advanceTimersByTime(400); });
+      let card = host.querySelector(".agent-hovercard")!;
+      expect(card.textContent).toContain("reviewer");
+      expect(card.textContent).toContain("Bob's reviewer");
+      expect(card.textContent).toContain("Online");
+      expect(card.textContent).toContain("Bob");
+      expect([...card.querySelectorAll("button")].some((node) => node.textContent?.includes("Manage"))).toBe(false);
+      expect(card.textContent).not.toContain("CPU");
+      await unhover(mention);
+      await act(async () => { vi.advanceTimersByTime(400); });
+
+      // And the person who wrote the message: who they are, and what is theirs here.
+      const author = [...host.querySelectorAll(".chat-author")].find((node) => node.textContent === "Bob")!;
+      await hover(author);
+      await act(async () => { vi.advanceTimersByTime(400); });
+      card = host.querySelector(".agent-hovercard")!;
+      expect(card.textContent).toContain("Bob");
+      expect(card.textContent).toContain("Room owner");
+      expect(card.textContent).toContain("@reviewer");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the two sigils apart: a dollar offers skills, never a built-in", async () => {
     await mount({ open: { agentId: "a1" } });
     const box = await type("$w");

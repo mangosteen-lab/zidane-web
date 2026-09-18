@@ -25,7 +25,11 @@ export type OrgInvite = {
   created_by: { user_id: string; display_name: string };
 };
 
-export type RoomMember = { user_id: string; display_name: string; is_owner: boolean };
+export type RoomMember = {
+  user_id: string; display_name: string; is_owner: boolean;
+  /** What they are in the organization, which is what a room can say about a person. */
+  role?: "admin" | "member";
+};
 export type RoomAgent = {
   agent_id: string; name: string; description: string; icon?: AgentIcon | null; online: boolean;
   owner: { user_id: string; display_name: string }; added_by: string;
