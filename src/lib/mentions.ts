@@ -43,13 +43,15 @@ export function applyMention(
 export type Run = { text: string; mention: string | null };
 
 /**
- * Split message text into runs, marking the `@name` mentions that name a real agent.
+ * Split message text into runs, marking the `@name` mentions that name somebody real —
+ * an agent in the room, or, in a shared room, a person in it.
  *
  * Matched the way `mentioned_agents` matches on the backend — case-insensitive, and
- * bounded by a non-word, non-hyphen character on both sides — so a mention highlighted
- * in a room is one the dispatcher will act on. An agent name can contain spaces, which is why this
- * needs the roster rather than a `@\w+` pattern, and why the longest name wins: with
- * "Cem" and "Cem Kaner" both registered, `@Cem Kaner` is the one that was meant.
+ * bounded by a non-word, non-hyphen character on both sides — so a mention of an agent
+ * highlighted in a room is one the dispatcher will act on. A name can contain spaces,
+ * which is why this needs the roster rather than a `@\w+` pattern, and why the longest
+ * name wins: with "Cem" and "Cem Kaner" both known, `@Cem Kaner` is the one that was
+ * meant.
  */
 export function splitMentions(text: string, names: string[]): Run[] {
   const source = String(text ?? "");

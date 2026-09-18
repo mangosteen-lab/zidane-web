@@ -17,7 +17,7 @@ import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
 import { AgentActivity, JoinOrganization, Organization, RoomPeople } from "./components/organization";
-import { MyOrg, RoomDetail, forgetMe, isActiveMember, personLabel, useMe } from "./lib/org";
+import { MyOrg, RoomDetail, RoomMember, forgetMe, isActiveMember, personLabel, useMe } from "./lib/org";
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
   BUILT_IN_COMMANDS, ChatActivity, clockTime, CommandSigil, commandKey, commandToken,
@@ -378,13 +378,24 @@ function JumpToLatest({ show, onClick }: { show: boolean; onClick: () => void })
   return <button className="jump-latest btn-sm" onClick={onClick}><Icon name="down" /> New messages</button>;
 }
 
-/** Mention completion, shared by every composer that dispatches to agents. */
-function useMentions(agents: Agent[]) {
+/**
+ * Mention completion, shared by every composer that dispatches to agents.
+ *
+ * In a shared room the people are mentionable too. Only an agent's name dispatches
+ * anything — writing to somebody is writing, not commanding — but a room is read by
+ * more than one person now, and "@Bob can you look" needs to find Bob without anybody
+ * having to remember how he spells himself.
+ */
+function useMentions(agents: Agent[], people: RoomMember[] = []) {
   const [mention, setMention] = useState<MentionToken | null>(null);
   const [highlight, setHighlight] = useState(0);
   const input = useRef<HTMLTextAreaElement | null>(null);
   const restoreCaret = useRef<number | null>(null);
-  const matches = useMemo(() => mentionMatches(mention, agents.map((agent) => agent.name)), [mention, agents]);
+  const names = useMemo(
+    () => [...agents.map((agent) => agent.name), ...people.map((person) => person.display_name)],
+    [agents, people],
+  );
+  const matches = useMemo(() => mentionMatches(mention, names), [mention, names]);
 
   function complete(name: string, text: string, setText: (next: string) => void) {
     if (!mention || !input.current) return;
@@ -406,12 +417,16 @@ function useMentions(agents: Agent[]) {
     if (!mention || !matches.length) return null;
     return <ul className="mention-menu">{matches.map((name, index) => {
       const named = agents.find((agent) => agent.name === name);
+      // An agent of the same name wins the row: it is the one a mention would dispatch.
+      const person = named ? undefined : people.find((item) => item.display_name === name);
       return <li key={name}>
         {/* onMouseDown, not onClick: a click blurs the textarea first and would close this. */}
         <button className={index === highlight ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); complete(name, text, setText); }}>
           {named ? <AgentAvatar agent={named} size="sm" /> : <Avatar name={name} size="sm" />}
           <span className="name">@{name}</span>
-          <span className="hint">{name === "all" ? "every agent" : named?.online ? "online" : "offline"}</span>
+          <span className="hint">{name === "all" ? "every agent"
+            : person ? "in this room"
+            : named?.online ? "online" : "offline"}</span>
         </button>
       </li>;
     })}</ul>;
@@ -757,7 +772,8 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
   const { state, loaded, setError: setStreamError } = useStream(path);
   const me = useMe();
   const { reach: agents, detail, shared } = useReach(own, room);
-  const mentions = useMentions(agents);
+  const people = useMemo(() => detail?.members ?? [], [detail]);
+  const mentions = useMentions(agents, people);
   const commands = useCommands(useSkills(useMemo(
     // Skills are read from the agent through its owner, so only your own agents offer theirs.
     () => (agent ? [agent.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
@@ -767,7 +783,12 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
   const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
   const roster = useMemo(() => Object.fromEntries(own.map((item) => [item.agent_id, item])), [own]);
   const faces = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
-  const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
+  // Both kinds are marked in the transcript: an agent's because it dispatched, a
+  // person's because it is how somebody finds what was addressed to them.
+  const mentionNames = useMemo(
+    () => [...agents.map((item) => item.name), ...people.map((item) => item.display_name)],
+    [agents, people],
+  );
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [state.items]);
   /** Who wrote this, when it was an agent — the card in the stream is about that agent. */
   const wroteIt = (message: Message) =>
@@ -831,7 +852,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
           ? "Everyone in the organization is in this room"
           : "Shared with your organization"}>{room?.is_default ? "Everyone" : "Shared"}</Badge> : undefined}
         topic={shared
-          ? <>{plural(detail?.members.length ?? room?.member_count ?? 1, "member")} · {plural(agents.length, "agent")} <span className="dim">· everyone here can read every conversation</span></>
+          ? <>{plural(detail?.members.length ?? room?.member_count ?? 1, "member")} · {plural(agents.length, "agent")} <span className="dim">· mention a person to write to them, an agent to put it to work</span></>
           : <>{plural(agents.length, "agent")} reachable <span className="dim">· mention @all or an agent by name to dispatch</span></>}
         actions={<>
           <ChatSearch value={find} setValue={setFind} label="conversations" />
@@ -875,7 +896,7 @@ function TopicList({ scope, agent, room, agents: own, manage, onOpen, openThread
         placeholder={offline ? `${agent?.name} is offline` : scope.kind === "room" ? "Start a conversation in this room" : `Start a conversation with ${agent?.name}`}
         hint={offline
           ? "Agent is offline — bring it online to start one"
-          : <><b>$</b> runs a skill · <b>\</b> a built-in · {scope.kind === "room" ? <><b>@</b> mentions · </> : null}<b>Enter</b> sends</>}
+          : <><b>$</b> runs a skill · <b>\</b> a built-in · {scope.kind === "room" ? <><b>@</b> {shared ? "an agent or a person" : "an agent"} · </> : null}<b>Enter</b> sends</>}
       />
     </div>
   </section>;
@@ -932,8 +953,9 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   const owner = agent ?? own.find((item) => item.agent_id === state.thread?.agent_id);
   const me = useMe();
   const roomId = room?.room_id ?? state.thread?.room_id ?? undefined;
-  const { reach: agents } = useReach(own, room);
-  const mentions = useMentions(agents);
+  const { reach: agents, detail } = useReach(own, room);
+  const people = useMemo(() => detail?.members ?? [], [detail]);
+  const mentions = useMentions(agents, people);
   const commands = useCommands(useSkills(useMemo(
     // Skills are read from the agent through its owner, so only your own agents offer theirs.
     () => (owner ? [owner.agent_id] : own.filter((item) => item.online && agents.includes(item)).map((item) => item.agent_id)),
@@ -943,7 +965,10 @@ function TopicView({ threadId, agent, room, agents: own, back, action, manage, p
   const names = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item.name])), [agents]);
   const roster = useMemo(() => Object.fromEntries(own.map((item) => [item.agent_id, item])), [own]);
   const faces = useMemo(() => Object.fromEntries(agents.map((item) => [item.agent_id, item])), [agents]);
-  const mentionNames = useMemo(() => agents.map((item) => item.name), [agents]);
+  const mentionNames = useMemo(
+    () => [...agents.map((item) => item.name), ...people.map((item) => item.display_name)],
+    [agents, people],
+  );
 
   // A reply streams as it is written: the event feed is the only thing carrying a reply
   // before it is finished and recorded as a message. It is keyed by conversation id,

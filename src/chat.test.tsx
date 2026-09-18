@@ -344,7 +344,9 @@ describe("Chat", () => {
       box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     // Bob's agent is in the room; Ada's own jeff was never added, so it is not offered.
-    expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["@all", "@reviewer"]);
+    // The people in the room are mentionable too — writing to somebody is not dispatch.
+    expect([...host.querySelectorAll(".mention-menu .name")].map((node) => node.textContent)).toEqual(["@all", "@reviewer", "@Bob", "@Ada"]);
+    expect([...host.querySelectorAll(".mention-menu .hint")].map((node) => node.textContent)).toEqual(["every agent", "online", "in this room", "in this room"]);
 
     await click(button("People & agents"));
     const dialog = host.ownerDocument.body.querySelector(".modal")!;
