@@ -40,7 +40,14 @@ const TEMPLATE = {
     { key: "JIRA_SITE", label: "Site URL", required: true, pattern: "https://[A-Za-z0-9.-]+" },
     { key: "JIRA_TOKEN", label: "API token", required: true, secret: true, help: "Atlassian \u2192 Security." },
   ],
+  category: "Project Management", recommended: true,
   verify_kind: "http", asks_expiry: true, requires: { commands: ["curl", "jq"] },
+};
+const TEMPLATE_WIKI = {
+  template: "confluence", version: "2026.09", title: "Confluence", description: "Wiki pages.",
+  category: "Knowledge", recommended: false,
+  inputs: [{ key: "CONFLUENCE_SITE", label: "Site URL", required: true }],
+  verify_kind: "http", asks_expiry: false, requires: {},
 };
 const ARTICLE = {
   knowledge_id: "k1", parent_id: null, name: "NFS on CentOS", description: "Mounting exports",
@@ -58,7 +65,7 @@ describe("Resources", () => {
       if (path === "/knowledge") return { items: [ARTICLE] };
       if (path === "/agents") return { items: [] };
       if (path === "/connectors") return { items: [CONNECTOR] };
-      if (path === "/connector-catalog") return { items: [TEMPLATE] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI] };
       if (path === "/skill-repository") return null;
       if (path === "/skills/s1") return { ...SKILL, content: SKILL_BODY };
       if (path === "/knowledge/k1") return { ...ARTICLE, content: "Export it with `exportfs`." };
@@ -133,7 +140,7 @@ describe("Connectors", () => {
       if (path === "/knowledge") return { items: [] };
       if (path === "/agents") return { items: [] };
       if (path === "/connectors") return { items: [CONNECTOR] };
-      if (path === "/connector-catalog") return { items: [TEMPLATE] };
+      if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI] };
       if (path === "/skill-repository") return null;
       throw new Error(`unexpected ${path}`);
     });
@@ -189,9 +196,24 @@ describe("Connectors", () => {
     await click(button("Add connector"));
     expect(api.get).toHaveBeenCalledWith("/connector-catalog");
     expect(host.textContent).toContain("Search and transition issues.");
-    expect(host.textContent).toContain("needs curl, jq");
+    // Filed under small muted headings rather than one undifferentiated list.
+    expect(host.textContent).toContain("Recommended");
+    expect(host.textContent).toContain("Knowledge");
 
-    await click([...host.querySelectorAll("button")].find((node) => node.textContent?.includes("Jira")));
+    // Only the list scrolls: no nested max-height box inside the scrolling body.
+    expect(host.querySelector(".connector-picker")).not.toBeNull();
+    expect(host.querySelectorAll(".connector-scroll")).toHaveLength(1);
+    expect(host.querySelectorAll(".connector-card")).toHaveLength(2);
+
+    // Search filters on the client, and drops the headings while it is running.
+    const search = host.querySelector(".connector-search input") as HTMLInputElement;
+    await type(search, "wiki");
+    expect(host.querySelectorAll(".connector-card")).toHaveLength(1);
+    expect(host.textContent).toContain("Confluence");
+    await type(search, "");
+    expect(host.querySelectorAll(".connector-card")).toHaveLength(2);
+
+    await click([...host.querySelectorAll(".connector-card")].find((node) => node.textContent?.includes("Jira")));
     // The form is drawn from what the template declared, help text and all.
     expect(host.textContent).toContain("Site URL");
     expect(host.textContent).toContain("Atlassian → Security.");

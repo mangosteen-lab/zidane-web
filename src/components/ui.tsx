@@ -375,9 +375,11 @@ export function Metric({ label, value, icon, tone }: {
  */
 const openDialogs: symbol[] = [];
 
-export function Modal({ title, description, onClose, children, footer, width = "md" }: {
+export function Modal({ title, description, onClose, children, footer, width = "md", bodyClassName }: {
   title: ReactNode; description?: ReactNode; onClose: () => void; children?: ReactNode;
   footer?: ReactNode; width?: "sm" | "md" | "lg";
+  /** For a body that manages its own scrolling, such as a picker with a fixed search. */
+  bodyClassName?: string;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
@@ -421,7 +423,7 @@ export function Modal({ title, description, onClose, children, footer, width = "
         </div>
         <button className="btn-ghost btn-icon modal-close" onClick={onClose} title="Close" aria-label="Close"><Icon name="cross" /></button>
       </div>
-      {children !== undefined && <div className="modal-body">{children}</div>}
+      {children !== undefined && <div className={`modal-body${bodyClassName ? ` ${bodyClassName}` : ""}`}>{children}</div>}
       {footer && <div className="modal-foot">{footer}</div>}
     </div>
   </div>;

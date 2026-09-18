@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  type ConnectorTemplate,
   type TemplateInput,
+  OTHER,
+  groupTemplates,
+  iconFor,
   describeCheck,
   describeExpiry,
   initialValues,
@@ -98,5 +102,59 @@ describe("the one namespace a connector's values live in", () => {
       normal_values: { JIRA_SITE: "x", JIRA_EMAIL: "y" },
       secret_values: [{ key: "JIRA_TOKEN", configured: true }],
     })).toEqual(["JIRA_EMAIL", "JIRA_SITE", "JIRA_TOKEN"]);
+  });
+});
+
+describe("grouping the catalog for the picker", () => {
+  const catalog = [
+    { template: "github", title: "GitHub", description: "Issues and pull requests.", category: "Development", recommended: true },
+    { template: "jira", title: "Jira", description: "Transition issues.", category: "Project Management", recommended: true },
+    { template: "confluence", title: "Confluence", description: "Wiki pages.", category: "Knowledge" },
+    { template: "http-bearer", title: "HTTP API", description: "Any bearer-token API.", category: "Generic / API" },
+    { template: "mystery", title: "Mystery", description: "Unfiled.", category: "Nothing We Know" },
+  ] as never as ConnectorTemplate[];
+
+  it("leads with recommended, then the declared order", () => {
+    expect(groupTemplates(catalog).map((group) => group.category)).toEqual([
+      "Recommended", "Knowledge", "Generic / API", "More connectors",
+    ]);
+  });
+
+  it("does not list a recommended connector twice", () => {
+    const seen = groupTemplates(catalog).flatMap((group) => group.items.map((item) => item.template));
+    expect(seen).toHaveLength(new Set(seen).size);
+    expect(groupTemplates(catalog)[0].items.map((item) => item.template)).toEqual(["github", "jira"]);
+  });
+
+  it("gathers an unrecognised category at the end rather than dropping it", () => {
+    const last = groupTemplates(catalog).at(-1)!;
+    expect(last.category).toBe(OTHER);
+    expect(last.items.map((item) => item.template)).toEqual(["mystery"]);
+  });
+
+  it("drops the headings while searching — four results need no furniture", () => {
+    const found = groupTemplates(catalog, "issue");
+    expect(found).toHaveLength(1);
+    expect(found[0].category).toBe("");
+    expect(found[0].items.map((item) => item.template)).toEqual(["github", "jira"]);
+  });
+
+  it("searches name, description, slug and category alike", () => {
+    expect(groupTemplates(catalog, "wiki")[0].items[0].template).toBe("confluence");
+    expect(groupTemplates(catalog, "http-bearer")[0].items[0].template).toBe("http-bearer");
+    expect(groupTemplates(catalog, "knowledge")[0].items[0].template).toBe("confluence");
+    expect(groupTemplates(catalog, "GITHUB")[0].items[0].template).toBe("github");
+  });
+
+  it("returns nothing to draw when a search matches nothing", () => {
+    expect(groupTemplates(catalog, "zzz")).toEqual([]);
+  });
+
+  it("gives every template an icon, including one it has never heard of", () => {
+    expect(iconFor(catalog[0])).toBe("git");
+    expect(iconFor(catalog[2])).toBe("book");
+    // Unknown slug, known category: filed by category rather than falling all the way through.
+    expect(iconFor({ template: "gitlab", category: "Development" } as never)).toBe("git");
+    expect(iconFor({ template: "who", category: "Nothing" } as never)).toBe("key");
   });
 });

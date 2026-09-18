@@ -69,6 +69,9 @@ export type ConnectorTemplate = {
   version: string;
   title: string;
   description: string;
+  /** Where the picker files it. Declared by the template, so a new one needs no code. */
+  category?: string;
+  recommended?: boolean;
   inputs: TemplateInput[];
   verify_kind: VerifyKind | null;
   asks_expiry: boolean;
@@ -159,4 +162,80 @@ export function inputLabel(input: TemplateInput): string {
 /** Starting answers for a template's form: whatever it supplies as a default. */
 export function initialValues(inputs: TemplateInput[]): Record<string, string> {
   return Object.fromEntries(inputs.map((input) => [input.key, input.default ?? ""]));
+}
+
+
+/**
+ * The order categories appear in, and what anything unrecognised falls back to.
+ *
+ * A template declares its own category, so a new one lands somewhere sensible without
+ * the console being taught about it: a name listed here is placed, and anything else is
+ * gathered at the end rather than being dropped or inventing a section of its own.
+ */
+export const CATEGORY_ORDER = [
+  "Development",
+  "Project Management",
+  "Knowledge",
+  "Generic / API",
+] as const;
+
+export const RECOMMENDED = "Recommended";
+export const OTHER = "More connectors";
+
+/** The service icon for a template: its own, then its category's, then a fallback. */
+const TEMPLATE_ICONS: Record<string, string> = {
+  github: "git",
+  jira: "check",
+  confluence: "book",
+  "http-bearer": "external",
+};
+
+const CATEGORY_ICONS: Record<string, string> = {
+  Development: "git",
+  "Project Management": "check",
+  Knowledge: "book",
+  "Generic / API": "external",
+};
+
+export function iconFor(template: ConnectorTemplate): string {
+  return TEMPLATE_ICONS[template.template] ?? CATEGORY_ICONS[template.category ?? ""] ?? "key";
+}
+
+export type TemplateGroup = { category: string; items: ConnectorTemplate[] };
+
+/**
+ * Group templates for the picker.
+ *
+ * Recommended leads, and a recommended template appears there *instead of* in its own
+ * category rather than twice — a picker that lists the same thing in two places makes
+ * the reader wonder what the difference is.
+ *
+ * While a search is running the grouping is dropped: with four results on screen,
+ * section headings are furniture between the reader and the thing they are looking for.
+ */
+export function groupTemplates(
+  templates: ConnectorTemplate[],
+  query = "",
+): TemplateGroup[] {
+  const needle = query.trim().toLowerCase();
+  const matching = needle
+    ? templates.filter((item) =>
+      [item.title, item.description, item.template, item.category]
+        .some((field) => (field ?? "").toLowerCase().includes(needle)))
+    : templates;
+  if (needle) return matching.length ? [{ category: "", items: matching }] : [];
+
+  const groups: TemplateGroup[] = [];
+  const featured = matching.filter((item) => item.recommended);
+  if (featured.length) groups.push({ category: RECOMMENDED, items: featured });
+  const rest = matching.filter((item) => !item.recommended);
+  for (const category of CATEGORY_ORDER) {
+    const items = rest.filter((item) => item.category === category);
+    if (items.length) groups.push({ category, items });
+  }
+  const leftover = rest.filter(
+    (item) => !CATEGORY_ORDER.includes((item.category ?? "") as (typeof CATEGORY_ORDER)[number]),
+  );
+  if (leftover.length) groups.push({ category: OTHER, items: leftover });
+  return groups;
 }

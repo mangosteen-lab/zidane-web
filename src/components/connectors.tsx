@@ -11,11 +11,13 @@
  * token, and a pattern that catches the paste everybody gets wrong.
  */
 
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import {
   type ConnectorTemplate,
   type TemplateInput,
+  groupTemplates,
+  iconFor,
   initialValues,
   inputLabel,
   malformedInput,
@@ -23,16 +25,72 @@ import {
 } from "../lib/connectors";
 import { DEFAULT_SCOPE, type Scope, toggleAgent } from "../lib/scope";
 import { IconButton } from "./controls";
+import { Icon } from "./icons";
 import { Card, EmptyState, ErrorNotice, Field, Modal, PageHeader, SectionHeader, Spinner } from "./ui";
 
 type PickableAgent = { agent_id: string; name: string; online?: boolean };
 
-/** The catalog, as a picker. One row per template, saying what it will ask for. */
-export function ConnectorCatalog({ onPick, onClose }: {
+/**
+ * One template, as a card you can click.
+ *
+ * A button rather than a div: it is one choice among several, so it wants a button's
+ * keyboard behaviour, focus ring and Enter/Space handling without any of it being
+ * reimplemented here.
+ */
+export function ConnectorCard({ template, onPick }: {
+  template: ConnectorTemplate;
+  onPick: (template: ConnectorTemplate) => void;
+}) {
+  return <button type="button" className="connector-card" onClick={() => onPick(template)}>
+    <span className="connector-card-icon" aria-hidden="true">
+      <Icon name={iconFor(template) as never} />
+    </span>
+    <span className="connector-card-text">
+      <span className="connector-card-name">{template.title}</span>
+      <span className="connector-card-blurb">{template.description}</span>
+    </span>
+    <span className="connector-card-go" aria-hidden="true"><Icon name="chevron" /></span>
+  </button>;
+}
+
+/** A muted section label. Deliberately light: it files the list, it does not divide it. */
+export function ConnectorCategory({ label, children }: { label: string; children: ReactNode }) {
+  return <section className="connector-group">
+    {label && <h3 className="connector-group-label">{label}</h3>}
+    <div className="connector-group-items">{children}</div>
+  </section>;
+}
+
+/** Filter the catalog as you type. Client-side: the whole catalog is already here. */
+export function ConnectorSearch({ value, onChange, count }: {
+  value: string;
+  onChange: (next: string) => void;
+  count: number;
+}) {
+  return <div className="connector-search">
+    <Icon name="search" aria-hidden="true" />
+    <input
+      type="search"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder="Search connectors…"
+      aria-label="Search connectors"
+      autoComplete="off"
+      spellCheck={false}
+    />
+    <span className="muted small nowrap" aria-live="polite">
+      {value.trim() ? `${count} ${count === 1 ? "match" : "matches"}` : ""}
+    </span>
+  </div>;
+}
+
+/** The catalog, as a picker: search at the top, cards below, one scroller. */
+export function ConnectorPicker({ onPick, onClose }: {
   onPick: (template: ConnectorTemplate) => void;
   onClose: () => void;
 }) {
   const [items, setItems] = useState<ConnectorTemplate[]>([]);
+  const [query, setQuery] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [loaded, setLoaded] = useState(false);
 
@@ -48,34 +106,33 @@ export function ConnectorCatalog({ onPick, onClose }: {
   }
   useEffect(() => { void load(); }, []);
 
+  const groups = groupTemplates(items, query);
+  const matches = groups.reduce((total, group) => total + group.items.length, 0);
+
   return <Modal
     title="Add a connector"
-    description="Start from one that ships with Zidane. It is copied into your account — yours to edit, and never changed from outside."
+    description="Connect Zidane to the tools your agents work with. A connector is copied into your account — yours to edit, and never changed from outside."
     onClose={onClose}
     width="lg"
+    bodyClassName="connector-picker"
   >
     <ErrorNotice error={error} retry={load} title="Unable to load the catalog." />
-    {!loaded ? <Spinner label="Loading templates…" /> : items.length === 0
-      ? <EmptyState icon="key" title="No templates" blurb="This build ships no connector templates." />
-      : <div className="selection-list">
-        {items.map((template) => <button
-          key={template.template}
-          className="selection-row"
-          onClick={() => onPick(template)}
-        >
-          <span>
-            <b>{template.title}</b>
-            <small>{template.description}</small>
-            <small className="muted">
-              {template.inputs.length} field{template.inputs.length === 1 ? "" : "s"}
-              {template.verify_kind ? " · health check included" : ""}
-              {template.requires?.commands?.length ? ` · needs ${template.requires.commands.join(", ")}` : ""}
-            </small>
-          </span>
-        </button>)}
-      </div>}
+    {loaded && items.length > 0 && <ConnectorSearch value={query} onChange={setQuery} count={matches} />}
+    <div className="connector-scroll">
+      {!loaded ? <Spinner label="Loading connectors…" />
+        : items.length === 0
+          ? <EmptyState icon="key" title="No connectors available" blurb="This build ships no connector templates." compact />
+          : groups.length === 0
+            ? <EmptyState icon="search" title="No matches" blurb={<>Nothing matches “{query.trim()}”.</>} compact />
+            : groups.map((group) => <ConnectorCategory key={group.category || "results"} label={group.category}>
+              {group.items.map((template) => <ConnectorCard key={template.template} template={template} onPick={onPick} />)}
+            </ConnectorCategory>)}
+    </div>
   </Modal>;
 }
+
+/** Kept for callers that still use the old name. */
+export const ConnectorCatalog = ConnectorPicker;
 
 /** One field of the setup form, drawn from what the template declared. */
 function TemplateField({ input, value, onChange }: {

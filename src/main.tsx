@@ -3466,7 +3466,7 @@ function SkillRepositoryPanel({ skills, maps, articles, reload, onStatus }: { sk
 
   return <>
     <button
-      className="btn-secondary btn-sm git-button"
+      className="btn-secondary git-button"
       onClick={() => setOpen(true)}
       title={label
         ? `${label}${repository?.provider ? ` · ${repository.provider}` : ""}${attention ? " — a token is needed to reach it" : ""}`
@@ -3660,8 +3660,8 @@ const RESOURCE_COPY = {
     label: "Connectors",
     blurb: "A skill and its credentials bound together, with a health check that says whether the credential still works. Start from one that ships with Zidane.",
     create: "Add connector",
-    emptyTitle: "No connectors yet",
-    emptyBlurb: "A connector is how an agent reaches GitHub, Jira, Confluence, or an API of your own.",
+    emptyTitle: "Connect your first tool",
+    emptyBlurb: "Give your agents access to GitHub, Jira, Confluence, internal APIs, and other services. Each one brings its own instructions and a health check that says whether the credential still works.",
     icon: "key",
   },
   knowledge: {
