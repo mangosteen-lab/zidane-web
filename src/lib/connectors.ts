@@ -62,6 +62,14 @@ export type TemplateInput = {
   default?: string;
   required?: boolean;
   secret?: boolean;
+  /**
+   * Whether the value has newlines in it — a private key, a known_hosts line or two.
+   *
+   * An `<input>` strips the line breaks out of a paste without saying so, so a key
+   * pasted into one arrives as a single line and is not a key any more. The template
+   * declares this rather than the console guessing from the field name.
+   */
+  multiline?: boolean;
 };
 
 export type ConnectorTemplate = {

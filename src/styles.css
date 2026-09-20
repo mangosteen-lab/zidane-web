@@ -1107,7 +1107,18 @@ table { width: 100%; border-collapse: collapse; }
 .entry-table td:first-child input { font-family: var(--mono); }
 .entry-table textarea { min-height: 52px; }
 .value-row { display: flex; align-items: center; gap: 6px; }
-.value-row input { flex: 1; }
+.value-row input, .value-row textarea { flex: 1; }
+/* A secret that may carry newlines — a private key — needs a textarea, which has no
+   `type="password"`. `text-security` is what masks one; it is prefixed everywhere that
+   implements it, so both spellings are set. A browser that supports neither shows the
+   characters, which is why the box is also collapsed until it is deliberately revealed
+   and why nothing stored is ever rendered into it: what is at risk is only what the
+   person is typing right now. */
+textarea.masked {
+  -webkit-text-security: disc;
+  text-security: disc;
+  font-family: var(--sans);
+}
 /* The key names a value; the value is what there is to read, so it takes the room.
    `width: 100%` on the value is what makes the key column shrink to its own text —
    a width on the key alone is only a hint the auto layout is free to ignore. */

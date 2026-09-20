@@ -44,6 +44,13 @@ function SyncBadge({ sync }: { sync: boolean }) {
   >{sync ? "Synced" : "Agent"}</Badge>;
 }
 
+/** What the agent says its local storage can do, or 0 for one that says nothing. */
+function storageVersion(agent: AgentTarget) {
+  const capability = agent.capabilities?.agent_storage;
+  if (!capability || typeof capability !== "object") return 0;
+  return Number((capability as {version?: unknown}).version) || 0;
+}
+
 /**
  * Whether this agent can hold account resources at all.
  *
@@ -52,8 +59,21 @@ function SyncBadge({ sync }: { sync: boolean }) {
  * agents — one rule, in one place.
  */
 export function storageSupported(agent: AgentTarget) {
-  const capability = agent.capabilities?.agent_storage;
-  return Boolean(capability && typeof capability === "object" && Number((capability as {version?: unknown}).version) >= 2);
+  return storageVersion(agent) >= 2;
+}
+
+/**
+ * Whether this agent can hold connectors, which is a later thing than storage itself.
+ *
+ * Every connector route refuses an older agent (`CONNECTOR_VERSION` in the backend), so
+ * gating the tab on `storageSupported` let an agent on 2–6 look ready and then fail
+ * every read with the generic storage message — including each press of Refresh. One
+ * rule, in one place, for the same reason as above.
+ */
+export const CONNECTOR_STORAGE_VERSION = 7;
+
+export function connectorsSupported(agent: AgentTarget) {
+  return storageVersion(agent) >= CONNECTOR_STORAGE_VERSION;
 }
 
 function StorageNotice({ agent }: { agent: AgentTarget }) {
@@ -62,7 +82,7 @@ function StorageNotice({ agent }: { agent: AgentTarget }) {
 }
 
 type SyncCounts = { created?: number; updated?: number; removed?: number };
-type SyncResult = { skills?: SyncCounts; configs?: SyncCounts; knowledge?: {count?: number} };
+type SyncResult = { skills?: SyncCounts; configs?: SyncCounts; knowledge?: {count?: number}; connectors?: SyncCounts };
 
 /**
  * Pull everything this agent may see from the account, and say what moved.
@@ -70,21 +90,26 @@ type SyncResult = { skills?: SyncCounts; configs?: SyncCounts; knowledge?: {coun
  * Shared with the fleet list so both places run the same request and report it in the
  * same words — a sync started from a row and one started from the agent's own page are
  * the same operation, and should not read like two.
+ *
+ * Connectors are reported only when the agent answered about them: an agent too old to
+ * hold one says nothing, and "Connectors: 0 added" would read as a sync that ran and
+ * found nothing rather than one that was never asked.
  */
 export async function syncFromAccount(agentId: string): Promise<string> {
   const result = await api.post<SyncResult>(`/agents/${agentId}/account-sync`);
   const describe = (part?: SyncCounts) =>
     `${part?.created ?? 0} added, ${part?.updated ?? 0} updated, ${part?.removed ?? 0} removed`;
   return `Skills: ${describe(result.skills)}. Config maps: ${describe(result.configs)}. `
+    + (result.connectors ? `Connectors: ${describe(result.connectors)}. ` : "")
     + `Knowledge: ${result.knowledge?.count ?? 0} held.`;
 }
 type AccountArticle = { knowledge_id: string; parent_id: string | null; name: string; description: string; tags: string[]; visibility: string; agent_ids: string[] };
 type AccountArticleDetail = AccountArticle & { content: string; assets: string[] };
 
 export const SYNC_HELP =
-  "Brings across every skill, config map, and knowledge article this agent may see, "
-  + "refreshes the copies it already has, and deletes the ones it may no longer see. "
-  + "Anything created on the agent itself is left alone.";
+  "Brings across every skill, config map, connector, and knowledge article this agent "
+  + "may see, refreshes the copies it already has, and deletes the ones it may no longer "
+  + "see. Anything created on the agent itself is left alone.";
 
 function AgentSkillsSection({ agent, reload, onCount }: { agent: AgentTarget; reload: number; onCount: (count: number) => void }) {
   const [items, setItems] = useState<AgentSkill[]>([]);

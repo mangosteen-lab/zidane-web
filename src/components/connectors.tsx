@@ -27,9 +27,11 @@ import {
   missingInputs,
 } from "../lib/connectors";
 import { DEFAULT_SCOPE, type Scope, toggleAgent } from "../lib/scope";
+import { SYNC_HELP, syncFromAccount } from "./agentStorage";
 import { IconButton } from "./controls";
 import { Icon } from "./icons";
 import { ServiceMark, hasServiceMark } from "./serviceMarks";
+import { useToast } from "./toast";
 import { Card, EmptyState, ErrorNotice, Field, Modal, Outcome, PageHeader, SectionHeader, SkeletonRows, Spinner } from "./ui";
 
 type PickableAgent = { agent_id: string; name: string; online?: boolean };
@@ -151,14 +153,33 @@ function TemplateField({ input, value, onChange }: {
   onChange: (next: string) => void;
 }) {
   const [revealed, setRevealed] = useState(false);
-  const control = <input
-    type={input.secret && !revealed ? "password" : "text"}
-    value={value}
-    onChange={(event) => onChange(event.target.value)}
-    placeholder={input.example ?? ""}
-    autoComplete={input.secret ? "new-password" : "off"}
-    spellCheck={false}
-  />;
+  /**
+   * A value with newlines needs a textarea, and a private key is the reason: an
+   * `<input>` drops the line breaks out of a paste silently, so what is stored is a
+   * single line that no longer parses as a key — and the failure surfaces much later,
+   * as a health check nobody can read.
+   *
+   * A textarea has no `type="password"`, so a multiline secret is masked with the
+   * `masked` class and revealed by the same toggle a single-line one gets — see
+   * `styles.css` for what that costs on a browser that does not implement it.
+   */
+  const control = input.multiline
+    ? <textarea
+      className={input.secret && !revealed ? "masked" : ""}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={input.example ?? ""}
+      rows={input.secret ? 6 : 3}
+      spellCheck={false}
+    />
+    : <input
+      type={input.secret && !revealed ? "password" : "text"}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={input.example ?? ""}
+      autoComplete={input.secret ? "new-password" : "off"}
+      spellCheck={false}
+    />;
   return <Field
     label={inputLabel(input) + (input.required ? "" : " (optional)")}
     help={input.help}
@@ -334,6 +355,13 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
  * whether it works, so this is the one screen where a health check has an answer. The
  * agent checks on its own timer and reports a transition as an event card in chat —
  * running one here is for when somebody wants to know now.
+ *
+ * Two buttons, because they are two different things and conflating them is what made
+ * this screen look broken. **Refresh** re-reads what is already on the agent's disk.
+ * **Sync from account** is the only thing that puts an account connector there — the
+ * same request the Resources tab makes, offered here as well because this is the tab
+ * somebody is looking at when they wonder where their new connector went. Without it
+ * the alternative was the agent's own six-hourly timer.
  */
 export function AgentConnectors({ agent, available, syncNote }: {
   agent: { agent_id: string; online?: boolean };
@@ -342,8 +370,10 @@ export function AgentConnectors({ agent, available, syncNote }: {
 }) {
   const [items, setItems] = useState<AgentConnector[]>([]);
   const [checking, setChecking] = useState("");
+  const [syncing, setSyncing] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const toast = useToast();
 
   async function load() {
     if (!available) { setLoaded(true); return; }
@@ -357,6 +387,20 @@ export function AgentConnectors({ agent, available, syncNote }: {
     }
   }
   useEffect(() => { void load(); }, [agent.agent_id, available]);
+
+  /** Ask the account for what this agent may see, then show what arrived. */
+  async function sync() {
+    setSyncing(true);
+    setError(null);
+    try {
+      toast(await syncFromAccount(agent.agent_id));
+      await load();
+    } catch (exception) {
+      setError(exception);
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function verify(name: string) {
     setChecking(name);
@@ -386,9 +430,17 @@ export function AgentConnectors({ agent, available, syncNote }: {
     <SectionHeader
       title="Connectors"
       description={<>What this agent can reach, and whether each credential still works. {syncNote}</>}
-      actions={<button className="btn-secondary btn-sm" onClick={() => void load()}>
-        <Icon name="refresh" /> Refresh
-      </button>}
+      actions={<>
+        <button
+          className="btn-secondary btn-sm"
+          onClick={() => void sync()}
+          disabled={syncing || Boolean(checking)}
+          title={SYNC_HELP}
+        >{syncing ? <Spinner /> : <Icon name="download" />} Sync from account</button>
+        <button className="btn-secondary btn-sm" onClick={() => void load()} disabled={syncing}>
+          <Icon name="refresh" /> Refresh
+        </button>
+      </>}
     />
     <ErrorNotice error={error} retry={load} title="Unable to read this agent's connectors." />
     {!loaded ? <SkeletonRows columns={4} />

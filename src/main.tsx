@@ -13,10 +13,10 @@ import {
   Toolbar, Tone, errorMessage, useConfirm,
 } from "./components/ui";
 import { AgentSchedule } from "./components/agentSchedule";
-import { AgentResources, SYNC_HELP, storageSupported, syncFromAccount } from "./components/agentStorage";
+import { AgentResources, SYNC_HELP, connectorsSupported, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { AgentConnectors as AgentConnectorsPanel, ConnectorFromTemplate, ConnectorPicker } from "./components/connectors";
 import { ServiceMark, hasServiceMark } from "./components/serviceMarks";
-import type { Connector, ConnectorTemplate } from "./lib/connectors";
+import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
 import { AgentActivity, JoinOrganization, Organization, RoomPeople } from "./components/organization";
@@ -2714,8 +2714,8 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
     : active === "resources" ? <AgentResources agent={agent} />
     : active === "connectors" ? <AgentConnectorsPanel
       agent={agent}
-      available={agent.online && storageSupported(agent)}
-      syncNote={<>Account connectors arrive on a sync — see <b>Resources</b>.</>}
+      available={agent.online && connectorsSupported(agent)}
+      syncNote={<><b>Refresh</b> re-reads the agent; <b>Sync from account</b> brings across what the account shares with it.</>}
     />
     : active === "activity" ? <AgentActivity agentId={agent.agent_id} open={(roomId, threadId) => navigate(`chat/room/${roomId}${threadId ? `/${threadId}` : ""}`)} />
     : active === "schedule" ? <AgentSchedule agent={agent} resume={(threadId) => navigate(`chat/${agent.agent_id}/${threadId}`)} />
@@ -3227,7 +3227,7 @@ function ConfigMapViewer({ item, edit, cancel }: { item: ConfigMap; edit: () => 
   </section>;
 }
 
-function ConnectorViewer({ item, cancel }: { item: Connector; cancel: () => void }) {
+function ConnectorViewer({ item, edit, cancel }: { item: Connector; edit: () => void; cancel: () => void }) {
   const source = item.source?.scope === "catalog"
     ? `Added from the ${item.source.template} template (${item.source.version || "unversioned"}). It was copied, not linked — nothing upstream changes it.`
     : "Written for this account.";
@@ -3237,6 +3237,7 @@ function ConnectorViewer({ item, cancel }: { item: Connector; cancel: () => void
       back={{ label: "Resources", onClick: cancel }}
       meta={<><VisibilityBadge item={item} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>Updated {formatAgo(item.updated_at)}</span></>}
       description={item.description || "A skill and its credentials, bound together."}
+      actions={<button className="btn-primary" onClick={edit}><Icon name="edit" /> Edit connector</button>}
     />
     <Card>
       <div className="detail-grid">
@@ -3259,6 +3260,250 @@ function ConnectorViewer({ item, cancel }: { item: Connector; cancel: () => void
       <SectionHeader title="Instructions" description="What an agent is told when this connector is used." />
       <pre className="code-block">{item.content}</pre>
     </Card>}
+  </section>;
+}
+
+/**
+ * Change a connector the account already holds.
+ *
+ * Adding one goes through the catalog, which fills a template in; this is what comes
+ * after — rotating a credential, adding a value a template did not declare, correcting
+ * a probe, widening who can see it. Without it the only way to change a connector was
+ * to delete it and add it again, which means retyping every credential on it.
+ *
+ * The same rule as a config map for secrets: a stored value is never returned, so a
+ * configured row starts blank and is sent as `null`, which keeps what is there. Typing
+ * into one replaces it.
+ */
+function ConnectorEditor({ initial, agents, done, cancel }: {
+  initial: Connector; agents: Agent[]; done: () => void; cancel: () => void;
+}) {
+  const [name, setName] = useState(initial.name);
+  const [title, setTitle] = useState(initial.title ?? "");
+  const [description, setDescription] = useState(initial.description ?? "");
+  const [content, setContent] = useState(initial.content ?? "");
+  const [entries, setEntries] = useState<ConfigEntry[]>(
+    Object.entries(initial.normal_values ?? {}).map(([key, value]) => ({ key, value: String(value) })),
+  );
+  const [secrets, setSecrets] = useState<SecretEntry[]>(
+    (initial.secret_values ?? []).map((item) => ({ key: item.key, value: "", stored: item.configured ? item.key : undefined })),
+  );
+  // What the template this came from declares, so an optional value it never filled in
+  // is offered by name instead of having to be typed from memory. Nothing empty is
+  // stored, so an offer that is ignored costs nothing.
+  const [declared, setDeclared] = useState<TemplateInput[]>([]);
+  // The probe is edited as JSON. It is a small document with a shape that varies by
+  // kind, and a form per kind would be a provider branch by another name — the thing
+  // the catalog exists to avoid.
+  const [verify, setVerify] = useState(initial.verify ? JSON.stringify(initial.verify, null, 2) : "");
+  const [expiresAt, setExpiresAt] = useState(initial.expires?.at?.slice(0, 10) ?? "");
+  const [scope, setScope] = useState<Scope>({ visibility: initial.visibility, agent_ids: initial.agent_ids });
+  const [revealed, setRevealed] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  /**
+   * Offer every value the template declares, filled in or not.
+   *
+   * An optional value that was left blank when the connector was added is not stored —
+   * storing it would claim a name in the one-owner namespace on behalf of a feature
+   * nobody is using. So the row is not here to edit, and the only way to add an SSH key
+   * to a GitHub connector was to know that it is spelled `GH_SSH_KEY` and type it. The
+   * template already knows, and it knows the label and the help text as well.
+   */
+  const template = initial.source?.scope === "catalog" ? initial.source.template : undefined;
+  useEffect(() => {
+    if (!template) return;
+    let live = true;
+    void (async () => {
+      try {
+        const found = await api.get<ConnectorTemplate>(`/connector-catalog/${template}`);
+        if (!live) return;
+        setDeclared(found.inputs ?? []);
+        // Seeded blank and appended in the template's own order, after whatever is
+        // already set. Nothing here replaces a stored value.
+        setEntries((current) => [
+          ...current,
+          ...(found.inputs ?? [])
+            .filter((input) => !input.secret && !current.some((entry) => entry.key === input.key))
+            .map((input) => ({ key: input.key, value: "" })),
+        ]);
+        setSecrets((current) => [
+          ...current,
+          ...(found.inputs ?? [])
+            .filter((input) => input.secret && !current.some((entry) => entry.key === input.key))
+            .map((input) => ({ key: input.key, value: "" })),
+        ]);
+      } catch {
+        // A template this build no longer ships is not an error worth showing: the
+        // connector is a copy and stands on its own. It just gets no offered rows.
+      }
+    })();
+    return () => { live = false; };
+  }, [template]);
+
+  const hintFor = (key: string) => declared.find((input) => input.key === key);
+
+  function update(index: number, patch: Partial<ConfigEntry>) {
+    setEntries((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry));
+  }
+  function updateSecret(index: number, patch: Partial<SecretEntry>) {
+    setSecrets((current) => current.map((entry, position) => position === index ? { ...entry, ...patch } : entry));
+  }
+
+  async function save() {
+    setError(null);
+    const filled = entries.map((entry) => ({ key: entry.key.trim(), value: entry.value })).filter((entry) => entry.key || entry.value);
+    const filledSecrets = secrets.map((entry) => ({ ...entry, key: entry.key.trim() })).filter((entry) => entry.key || entry.value);
+    if (!name.trim()) { setError(new Error("Name is required.")); return; }
+    if (!content.trim()) { setError(new Error("A connector needs instructions — this is what an agent is told when it is used.")); return; }
+    if (filled.some((entry) => !entry.key) || filledSecrets.some((entry) => !entry.key)) {
+      setError(new Error("Every value needs a name."));
+      return;
+    }
+    // An offered row nobody filled in is not stored: an empty value would claim a name
+    // in the one-owner namespace for a feature that is not in use, and on the agent it
+    // would set the variable to the empty string. Anything already on the connector
+    // stays, so an existing blank or declared-but-unset value is not swept away here.
+    const clean = filled.filter((entry) => entry.value.trim() || entry.key in (initial.normal_values ?? {}));
+    const stored = new Set((initial.secret_values ?? []).map((item) => item.key));
+    const cleanSecrets = filledSecrets.filter((entry) => entry.value || stored.has(entry.key));
+    const names = [...clean.map((entry) => entry.key), ...cleanSecrets.map((entry) => entry.key)];
+    if (new Set(names).size !== names.length) {
+      setError(new Error("Value names must be unique — a name cannot be both an ordinary and a secret value."));
+      return;
+    }
+    let probe: Record<string, unknown> | null = null;
+    if (verify.trim()) {
+      try { probe = JSON.parse(verify); } catch { setError(new Error("The health check is not valid JSON.")); return; }
+    }
+    // Keep whatever else the expiry carries — `warn_days` is set by the template and
+    // is not on this form, so re-sending only `at` would quietly drop it.
+    const rest: Record<string, unknown> = { ...(initial.expires ?? {}) };
+    delete rest.at;
+    setBusy(true);
+    try {
+      await api.put(`/connectors/${initial.connector_id}`, {
+        name: name.trim(),
+        title: title.trim() || name.trim(),
+        description: description.trim(),
+        content,
+        normal_values: Object.fromEntries(clean.map((entry) => [entry.key, entry.value])),
+        secret_values: Object.fromEntries(cleanSecrets.map((entry) => [entry.key, keptEntry(entry) ? null : entry.value])),
+        verify: probe,
+        expires: expiresAt ? { ...rest, at: new Date(expiresAt).toISOString() } : (Object.keys(rest).length ? rest : null),
+        ...scope,
+      });
+      done();
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
+
+  return <section className="page">
+    <PageHeader
+      title={`Edit ${initial.name}`}
+      back={{ label: "Connectors", onClick: cancel }}
+      description="Changes reach an agent on its next sync. A renamed value stops being set on every agent that has this connector, so anything naming the old one stops working."
+      actions={<>
+        <button className="btn-secondary" onClick={cancel}>Cancel</button>
+        <button className="btn-primary" onClick={save} disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+      </>}
+    />
+    <ErrorNotice error={error} />
+    <Card>
+      <div className="form-grid">
+        <Field label="Name" help={<>Letters, digits, <code>_</code>, <code>.</code> and <code>-</code>. It is the folder on the agent, and how a session invokes it: <code>${name || initial.name}</code>.</>}>
+          <input autoFocus value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field label="Title" help="A human-readable label.">
+          <input value={title} onChange={(event) => setTitle(event.target.value)} />
+        </Field>
+      </div>
+      <Field label="Description">
+        <textarea className="prose" rows={2} value={description} onChange={(event) => setDescription(event.target.value)} />
+      </Field>
+      <VisibilityPicker agents={agents} scope={scope} setScope={setScope} />
+    </Card>
+
+    <Card>
+      <SectionHeader
+        title="Values"
+        description="Settings the instructions and the health check read by name. Stored and shown as-is."
+        actions={<button className="btn-secondary btn-sm" onClick={() => setEntries((current) => [...current, { key: "", value: "" }])}><Icon name="plus" /> Add value</button>}
+      />
+      <div className="table-wrap"><table className="data-table entry-table">
+        <thead><tr><th>Name</th><th>Value</th><th /></tr></thead>
+        <tbody>
+          {entries.map((entry, index) => <tr key={index}>
+            <td>
+              <input value={entry.key} aria-label="Value name" onChange={(event) => update(index, { key: event.target.value })} placeholder="GH_SSH_HOST" />
+              {hintFor(entry.key) && <div className="muted small">{hintFor(entry.key)!.label || entry.key}{hintFor(entry.key)!.required ? "" : " (optional)"}</div>}
+            </td>
+            <td>
+              <textarea rows={1} value={entry.value} aria-label="Value" onChange={(event) => update(index, { value: event.target.value })} placeholder={hintFor(entry.key)?.example ?? ""} />
+              {hintFor(entry.key)?.help && <div className="muted small">{hintFor(entry.key)!.help}</div>}
+            </td>
+            <td className="row-actions"><IconButton icon="trash" label={`Remove ${entry.key || "value"}`} onClick={() => setEntries((current) => current.filter((_, position) => position !== index))} /></td>
+          </tr>)}
+          {!entries.length && <tr><td colSpan={3}><div className="empty small">No values yet.</div></td></tr>}
+        </tbody>
+      </table></div>
+    </Card>
+
+    <Card>
+      <SectionHeader
+        title="Credentials"
+        description={<>Stored encrypted and never shown again. Leave one blank to keep what is already there. A value with newlines in it — a private key — pastes into these boxes intact.</>}
+        actions={<button className="btn-secondary btn-sm" onClick={() => setSecrets((current) => [...current, { key: "", value: "" }])}><Icon name="plus" /> Add credential</button>}
+      />
+      <div className="table-wrap"><table className="data-table entry-table">
+        <thead><tr><th>Name</th><th>Value</th><th /></tr></thead>
+        <tbody>
+          {secrets.map((entry, index) => <tr key={index}>
+            <td>
+              <input value={entry.key} aria-label="Credential name" onChange={(event) => updateSecret(index, { key: event.target.value })} placeholder="GH_SSH_KEY" />
+              {hintFor(entry.key) && <div className="muted small">{hintFor(entry.key)!.label || entry.key}{hintFor(entry.key)!.required ? "" : " (optional)"}</div>}
+            </td>
+            <td><div className="value-row">
+              {/* A textarea, not an input: an input strips the newlines out of a pasted
+                  private key without saying so. Revealing swaps the masking class, not
+                  the element, so what was typed survives the toggle. */}
+              <textarea
+                className={revealed === index ? "" : "masked"}
+                rows={revealed === index ? 6 : 1}
+                value={entry.value}
+                aria-label="Credential value"
+                onChange={(event) => updateSecret(index, { value: event.target.value })}
+                placeholder={keptEntry(entry) ? "Unchanged" : "Not set"}
+                spellCheck={false}
+              />
+              <IconButton icon="eye" label={revealed === index ? "Hide value" : "Show value"} onClick={() => setRevealed(revealed === index ? null : index)} />
+            </div>
+            {hintFor(entry.key)?.help && <div className="muted small">{hintFor(entry.key)!.help}</div>}</td>
+            <td className="row-actions"><IconButton icon="trash" label={`Remove ${entry.key || "credential"}`} onClick={() => setSecrets((current) => current.filter((_, position) => position !== index))} /></td>
+          </tr>)}
+          {!secrets.length && <tr><td colSpan={3}><div className="empty small">None declared.</div></td></tr>}
+        </tbody>
+      </table></div>
+    </Card>
+
+    <Card>
+      <SectionHeader
+        title="Health check"
+        description={<>What runs, unattended, to say whether the credential still works. JSON: an <code>http</code> probe, or a <code>shell</code> one for a credential with no endpoint. Empty means no check.</>}
+      />
+      <Field label="Probe" help={<>A <code>${"{"}NAME{"}"}</code> here must be a value that is always set: the check refuses to run until every one of them resolves, and reports <b>Not checked</b> instead.</>}>
+        <textarea rows={8} value={verify} onChange={(event) => setVerify(event.target.value)} spellCheck={false} placeholder="{}" />
+      </Field>
+      <Field label="Credential expires" help="Most credentials do not announce this, so it is whatever was typed when one was pasted. It is reported beside the health check, never folded into it.">
+        <input type="date" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+      </Field>
+    </Card>
+
+    <Card>
+      <SectionHeader title="Instructions" description="The SKILL.md an agent reads when this connector is used." />
+      <textarea rows={18} value={content} onChange={(event) => setContent(event.target.value)} spellCheck={false} />
+    </Card>
   </section>;
 }
 
@@ -3705,6 +3950,7 @@ export function AccountConnectors() {
   const [picking, setPicking] = useState(false);
   const [fromTemplate, setFromTemplate] = useState<ConnectorTemplate | null>(null);
   const [viewing, setViewing] = useState<Connector | null>(null);
+  const [editing, setEditing] = useState<Connector | null>(null);
   const [query, setQuery] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -3726,6 +3972,21 @@ export function AccountConnectors() {
   }
   useEffect(() => { void load(); }, []);
 
+  /**
+   * The listing leaves out the instructions to stay cheap, and the viewer and the
+   * editor both need them — so both open with the same fetch. Reading a connector from
+   * the list used to show an empty Instructions section for exactly this reason.
+   */
+  async function detail(item: Connector) {
+    return api.get<Connector>(`/connectors/${item.connector_id}`);
+  }
+  async function beginView(item: Connector) {
+    try { setError(null); setViewing(await detail(item)); } catch (exception) { setError(exception); }
+  }
+  async function beginEdit(item: Connector) {
+    try { setError(null); setViewing(null); setEditing(await detail(item)); } catch (exception) { setError(exception); }
+  }
+
   function remove(item: Connector) {
     confirm.ask({
       title: "Delete connector?", name: item.title || item.name, confirm: "Delete connector",
@@ -3740,7 +4001,17 @@ export function AccountConnectors() {
     done={(name) => { setFromTemplate(null); setPicking(false); toast(<>Connector \u201c{name}\u201d added</>); void load(); }}
     cancel={() => setFromTemplate(null)}
   />;
-  if (viewing) return <ConnectorViewer item={viewing} cancel={() => setViewing(null)} />;
+  if (editing) return <ConnectorEditor
+    initial={editing}
+    agents={agents}
+    done={() => { const changed = editing; setEditing(null); toast(<>Connector \u201c{changed.name}\u201d saved</>); void load(); }}
+    cancel={() => setEditing(null)}
+  />;
+  if (viewing) return <ConnectorViewer
+    item={viewing}
+    edit={() => void beginEdit(viewing)}
+    cancel={() => setViewing(null)}
+  />;
 
   const needle = query.trim().toLowerCase();
   const shown = items.filter((item) => !needle
@@ -3788,7 +4059,7 @@ export function AccountConnectors() {
                   name={item.title || item.name}
                   secondary={item.title !== item.name ? item.name : undefined}
                   description={item.description}
-                  onOpen={() => setViewing(item)}
+                  onOpen={() => void beginView(item)}
                 />
               </div></td>
               <td>{Object.keys(item.normal_values).length
@@ -3804,7 +4075,7 @@ export function AccountConnectors() {
               <td className="muted small">{item.verify ? ((item.verify as {http?: unknown}).http ? "HTTP probe" : "Command") : "None"}</td>
               <td><VisibilityBadge item={item} /></td>
               <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
-              <td className="row-actions"><RowActions view={() => setViewing(item)} remove={() => remove(item)} label={item.name} /></td>
+              <td className="row-actions"><RowActions view={() => void beginView(item)} edit={() => void beginEdit(item)} remove={() => remove(item)} label={item.name} /></td>
             </tr>)}
             {loaded && !shown.length && <tr><td colSpan={7}><div className="empty">Nothing matches this search.</div></td></tr>}
           </tbody>

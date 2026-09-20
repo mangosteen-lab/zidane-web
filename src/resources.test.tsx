@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./lib/api";
+import { connectorsSupported, storageSupported } from "./components/agentStorage";
+import { AgentConnectors } from "./components/connectors";
 import { AccountConnectors, Resources } from "./main";
 
 vi.mock("./lib/api", () => ({
@@ -25,13 +27,13 @@ const MAP = {
   secret_values: [{ key: "CONFLUENCE_TOKEN", configured: true }],
   visibility: "all", agent_ids: [], updated_at: 1_760_000_000,
 };
+const CONNECTOR_DETAIL_ONLY = { content: "---\nname: jira\n---\n# Jira\n" };
 const CONNECTOR = {
   connector_id: "x1", name: "jira", title: "Jira", description: "Issues.",
   normal_values: { JIRA_SITE: "https://acme.atlassian.net" },
   secret_values: [{ key: "JIRA_TOKEN", configured: true }],
   verify: { http: { url: "${JIRA_SITE}/rest/api/3/myself" }, interval_minutes: 360 },
   expires: null, source: { scope: "catalog", template: "jira", version: "2026.09" },
-  content: "---\nname: jira\n---\n# Jira\n",
   visibility: "all", agent_ids: [], created_at: 1_760_000_000, updated_at: 1_760_000_000,
 };
 const TEMPLATE = {
@@ -39,6 +41,8 @@ const TEMPLATE = {
   inputs: [
     { key: "JIRA_SITE", label: "Site URL", required: true, pattern: "https://[A-Za-z0-9.-]+" },
     { key: "JIRA_TOKEN", label: "API token", required: true, secret: true, help: "Atlassian \u2192 Security." },
+    { key: "JIRA_PROJECT", label: "Default project", required: false, help: "The key to assume." },
+    { key: "JIRA_SSH_KEY", label: "SSH private key", required: false, secret: true, multiline: true },
   ],
   category: "Project Management", recommended: true,
   verify_kind: "http", asks_expiry: true, requires: { commands: ["curl", "jq"] },
@@ -55,7 +59,7 @@ const TEMPLATE_SSH = {
   category: "Development", recommended: false,
   inputs: [
     { key: "GIT_{NAME}_HOST", label: "Host", required: true },
-    { key: "GIT_{NAME}_KEY", label: "Private key", secret: true, required: true },
+    { key: "GIT_{NAME}_KEY", label: "Private key", secret: true, required: true, multiline: true },
   ],
   verify_kind: "shell", asks_expiry: false, requires: {},
 };
@@ -75,6 +79,8 @@ describe("Resources", () => {
       if (path === "/knowledge") return { items: [ARTICLE] };
       if (path === "/agents") return { items: [] };
       if (path === "/connectors") return { items: [CONNECTOR] };
+      if (path === "/connectors/x1") return { ...CONNECTOR, ...CONNECTOR_DETAIL_ONLY };
+      if (path === "/connector-catalog/jira") return TEMPLATE;
       if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI, TEMPLATE_SSH] };
       if (path === "/skill-repository") return null;
       if (path === "/skills/s1") return { ...SKILL, content: SKILL_BODY };
@@ -150,6 +156,8 @@ describe("AccountConnectors", () => {
       if (path === "/knowledge") return { items: [] };
       if (path === "/agents") return { items: [] };
       if (path === "/connectors") return { items: [CONNECTOR] };
+      if (path === "/connectors/x1") return { ...CONNECTOR, ...CONNECTOR_DETAIL_ONLY };
+      if (path === "/connector-catalog/jira") return TEMPLATE;
       if (path === "/connector-catalog") return { items: [TEMPLATE, TEMPLATE_WIKI, TEMPLATE_SSH] };
       if (path === "/skill-repository") return null;
       throw new Error(`unexpected ${path}`);
@@ -171,15 +179,19 @@ describe("AccountConnectors", () => {
     await act(async () => { (node as HTMLElement).click(); });
     await act(async () => { await Promise.resolve(); });
   };
+  // A field is an input or a textarea — a value with newlines in it gets the latter.
   const field = (label: string) =>
     [...host.querySelectorAll("label")]
       .find((node) => node.textContent?.startsWith(label))
-      ?.parentElement?.querySelector("input") as HTMLInputElement | undefined;
-  const type = async (input: HTMLInputElement | undefined, value: string) => {
+      ?.parentElement?.querySelector("input, textarea") as
+        HTMLInputElement | HTMLTextAreaElement | undefined;
+  const type = async (control: HTMLInputElement | HTMLTextAreaElement | undefined, value: string) => {
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, value);
-      input!.dispatchEvent(new Event("input", { bubbles: true }));
+      const prototype = control instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(control, value);
+      control!.dispatchEvent(new Event("input", { bubbles: true }));
     });
   };
 
@@ -197,6 +209,62 @@ describe("AccountConnectors", () => {
     expect(host.textContent).toContain("$jira");
     // A template is copied, never linked — the viewer says so plainly.
     expect(host.textContent).toContain("copied, not linked");
+  });
+
+  it("edits a connector, keeping a credential it never received", async () => {
+    await mount();
+    await click(button("Edit"));
+    // The editor opens on the detail, not the list row — it needs the instructions.
+    expect(api.get).toHaveBeenCalledWith("/connectors/x1");
+    expect(host.textContent).toContain("Edit jira");
+
+    // A stored credential comes back as a name and a flag, never a value, so its box
+    // starts empty and says what will happen if it is left that way.
+    const token = [...host.querySelectorAll("textarea")]
+      .find((node) => node.getAttribute("aria-label") === "Credential value") as HTMLTextAreaElement;
+    expect(token.value).toBe("");
+    expect(token.placeholder).toBe("Unchanged");
+
+    // Every value the template declares is offered by name, filled in or not — an
+    // optional one that was left blank is not stored, so it would otherwise have to be
+    // typed from memory. It comes with the template's own label and help.
+    const names = () => [...host.querySelectorAll("input")]
+      .filter((node) => node.getAttribute("aria-label") === "Value name")
+      .map((node) => (node as HTMLInputElement).value);
+    expect(names()).toEqual(["JIRA_SITE", "JIRA_PROJECT"]);
+    expect(host.textContent).toContain("Default project");
+    expect(host.textContent).toContain("The key to assume.");
+    // Including the ones that are credentials, which is how an SSH key gets added to a
+    // connector that never had one.
+    const credentials = [...host.querySelectorAll("input")]
+      .filter((node) => node.getAttribute("aria-label") === "Credential name")
+      .map((node) => (node as HTMLInputElement).value);
+    expect(credentials).toEqual(["JIRA_TOKEN", "JIRA_SSH_KEY"]);
+
+    // Fill in the offered row, and leave the other offer and the credential alone.
+    const values = [...host.querySelectorAll("textarea")].filter((node) => node.getAttribute("aria-label") === "Value");
+    await type(values[1] as HTMLTextAreaElement, "PLAT");
+    await click(button("Save changes"));
+
+    expect(api.put).toHaveBeenCalledWith("/connectors/x1", expect.objectContaining({
+      name: "jira",
+      normal_values: { JIRA_SITE: "https://acme.atlassian.net", JIRA_PROJECT: "PLAT" },
+      // null, not "" — an empty string would wipe the token the browser cannot read.
+      // And the untouched offer is absent, rather than stored as an empty value that
+      // claims a name in the one-owner namespace for a feature nobody is using.
+      secret_values: { JIRA_TOKEN: null },
+    }));
+  });
+
+  it("refuses a health check that is not JSON, rather than storing it", async () => {
+    await mount();
+    await click(button("Edit"));
+    const probe = [...host.querySelectorAll("textarea")].find((node) => node.rows === 8) as HTMLTextAreaElement;
+    expect(JSON.parse(probe.value)).toEqual(CONNECTOR.verify);
+    await type(probe, "{not json");
+    await click(button("Save changes"));
+    expect(api.put).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("not valid JSON");
   });
 
   it("adds one from the catalog, refusing a malformed value before it is sent", async () => {
@@ -243,7 +311,12 @@ describe("AccountConnectors", () => {
     await click(button("Add connector"));
     expect(api.post).toHaveBeenCalledWith("/connectors/from-template", expect.objectContaining({
       template: "jira",
-      values: { JIRA_SITE: "https://acme.atlassian.net", JIRA_TOKEN: "atl-secret-value" },
+      // Every declared input is sent, an optional one nobody filled in as an empty
+      // string; the server stores only what has a value.
+      values: {
+        JIRA_SITE: "https://acme.atlassian.net", JIRA_TOKEN: "atl-secret-value",
+        JIRA_PROJECT: "", JIRA_SSH_KEY: "",
+      },
       visibility: "all",
     }));
   });
@@ -274,15 +347,19 @@ describe("a template that is added once per host", () => {
     await act(async () => { (node as HTMLElement).click(); });
     await act(async () => { await Promise.resolve(); });
   };
+  // A field is an input or a textarea — a value with newlines in it gets the latter.
   const field = (label: string) =>
     [...host.querySelectorAll("label")]
       .find((node) => node.textContent?.startsWith(label))
-      ?.parentElement?.querySelector("input") as HTMLInputElement | undefined;
-  const type = async (input: HTMLInputElement | undefined, value: string) => {
+      ?.parentElement?.querySelector("input, textarea") as
+        HTMLInputElement | HTMLTextAreaElement | undefined;
+  const type = async (control: HTMLInputElement | HTMLTextAreaElement | undefined, value: string) => {
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, value);
-      input!.dispatchEvent(new Event("input", { bubbles: true }));
+      const prototype = control instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(control, value);
+      control!.dispatchEvent(new Event("input", { bubbles: true }));
     });
   };
 
@@ -302,6 +379,29 @@ describe("a template that is added once per host", () => {
     expect(host.textContent).toContain("once per host");
   });
 
+  it("takes a private key with its newlines intact", async () => {
+    await open();
+    // An <input> would strip the line breaks out of the paste without saying so, and
+    // what got stored would no longer parse as a key.
+    const key = field("Private key");
+    expect(key?.tagName).toBe("TEXTAREA");
+    // A textarea has no type="password", so it is masked by class and revealed by the
+    // same toggle a single-line secret gets.
+    expect(key?.className).toBe("masked");
+    const reveal = key?.parentElement?.querySelector("button");
+    await click(reveal!);
+    expect(field("Private key")?.className).toBe("");
+
+    const pasted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----";
+    await type(field("Name"), "labs");
+    await type(field("Host"), "git.example.com");
+    await type(key, pasted);
+    await click(button("Add connector"));
+    expect(api.post).toHaveBeenCalledWith("/connectors/from-template", expect.objectContaining({
+      values: expect.objectContaining({ "GIT_{NAME}_KEY": pasted }),
+    }));
+  });
+
   it("refuses to add one without a name, and says why", async () => {
     await open();
     await type(field("Host"), "git.example.com");
@@ -318,5 +418,104 @@ describe("a template that is added once per host", () => {
       // Sent under the template's own keys; the server substitutes the name into them.
       values: { "GIT_{NAME}_HOST": "git.example.com", "GIT_{NAME}_KEY": "-----BEGIN OPENSSH PRIVATE KEY-----" },
     }));
+  });
+});
+
+/**
+ * An agent's connectors, and the two buttons that are not the same thing.
+ *
+ * Refresh re-reads the agent; only a sync puts an account connector on it. Conflating
+ * them is what made this tab look broken — pressing Refresh after adding a connector to
+ * the account could never show it, and the tab rendered at all for agents whose every
+ * connector request the backend refuses.
+ */
+describe("AgentConnectors", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  const AGENT_CONNECTOR = {
+    connector_id: "jira", id: "x1", name: "jira", title: "Jira", description: "Issues.",
+    normal_keys: ["JIRA_SITE"],
+    secret_values: [{ key: "JIRA_TOKEN", resolved: true }],
+    verify: { kind: "http" as const, http: { url: "https://acme.atlassian.net" } },
+    expiry: { state: "unknown" as const, days_left: null, at: null },
+    status: { state: "pass" as const, detail: "200 from acme.atlassian.net", status_code: 200, checked_at: "2026-09-19T00:00:00Z", changed: false },
+    updated_at: 1_760_000_000,
+  };
+
+  beforeEach(() => {
+    vi.mocked(api.get).mockResolvedValue({ items: [AGENT_CONNECTOR] } as never);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); });
+
+  const mount = async (available = true) => {
+    await act(async () => {
+      root.render(<AgentConnectors agent={{ agent_id: "jeff", online: true }} available={available} />);
+    });
+    await act(async () => { await Promise.resolve(); });
+  };
+  const button = (label: string) =>
+    [...host.querySelectorAll("button")].find((node) => node.textContent?.trim().startsWith(label));
+  const click = async (node?: Element) => {
+    await act(async () => { (node as HTMLElement).click(); });
+    await act(async () => { await Promise.resolve(); });
+  };
+
+  it("re-reads the agent on Refresh, and asks the account on a sync", async () => {
+    await mount();
+    expect(api.get).toHaveBeenCalledWith("/agents/jeff/connectors");
+
+    // Refresh is a re-read of the agent's own disk, and nothing more.
+    vi.mocked(api.get).mockClear();
+    await click(button("Refresh"));
+    expect(api.get).toHaveBeenCalledWith("/agents/jeff/connectors");
+    expect(api.post).not.toHaveBeenCalled();
+
+    // A sync is the only thing that puts an account connector on the agent — and the
+    // list is re-read afterwards, so what arrived is on screen without a second click.
+    vi.mocked(api.get).mockClear();
+    vi.mocked(api.post).mockResolvedValue({
+      skills: {}, configs: {}, connectors: { created: 1 }, knowledge: { count: 0 },
+    } as never);
+    await click(button("Sync from account"));
+    expect(api.post).toHaveBeenCalledWith("/agents/jeff/account-sync");
+    expect(api.get).toHaveBeenCalledWith("/agents/jeff/connectors");
+  });
+
+  it("asks an agent too old for connectors to upgrade, rather than failing every read", async () => {
+    await mount(false);
+    expect(host.textContent).toContain("too old for connectors");
+    expect(api.get).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The version gate, which is the half of the bug the component cannot see.
+ *
+ * Connectors arrived at storage version 7; every connector route refuses anything
+ * older. Gating the tab on `storageSupported` (version 2) let an agent on 2–6 render
+ * the tab and then fail every read — including each press of Refresh — with the
+ * generic storage message instead of "upgrade this agent".
+ */
+describe("connectorsSupported", () => {
+  const at = (version: unknown) => ({ agent_id: "a", name: "a", online: true, capabilities: { agent_storage: { version } } });
+
+  it("holds the line at 7, where storage itself holds it at 2", () => {
+    expect(connectorsSupported(at(7))).toBe(true);
+    expect(connectorsSupported(at(8))).toBe(true);
+    // The versions that accept an account sync but refuse every connector request.
+    for (const version of [2, 4, 6]) {
+      expect(storageSupported(at(version))).toBe(true);
+      expect(connectorsSupported(at(version))).toBe(false);
+    }
+  });
+
+  it("treats an agent that claims nothing as too old, not as unknown", () => {
+    expect(connectorsSupported({ agent_id: "a", name: "a", online: true })).toBe(false);
+    expect(connectorsSupported(at(undefined))).toBe(false);
+    expect(connectorsSupported(at("seven"))).toBe(false);
   });
 });
