@@ -1916,16 +1916,79 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
 /* A badge that sits inside a field label rather than in a row of its own. */
 .badge-inline { margin-left: 6px; vertical-align: middle; }
 
-/* The zone picker, beside the theme switch it is a sibling of. */
-.timezone-select {
-  display: flex; align-items: center; gap: var(--s2);
-  padding: 0 var(--s2); min-width: 0;
-  color: var(--muted);
+/* --- timezone picker ----------------------------------------------------- */
+
+/*
+ * A listbox of our own, on the sidebar's palette.
+ *
+ * Same reason as the theme switch: the sidebar is dark in both themes, so a panel
+ * hanging off it that took the page tokens would be the only white thing in the corner
+ * — which is exactly what the native `<select>` popup was.
+ */
+.tz { position: relative; }
+/* `height: auto` against the global button rule, which pins every button to one
+   control height with a line-height of 1 — both of which a two-line row overflows. */
+.tz-trigger {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: auto;
+  padding: 7px var(--s2); text-align: left; line-height: 1.35;
+  background: transparent; border: 1px solid var(--sidebar-border); border-radius: var(--radius-sm);
+  color: var(--sidebar-muted); font: inherit;
 }
-.timezone-select svg { width: 15px; height: 15px; flex: none; }
-.timezone-select select {
-  flex: 1; min-width: 0; border: none; background: none; padding: 6px 0;
-  color: inherit; font-size: var(--text-sm);
+.tz-trigger:hover, .tz-trigger.open { background: var(--sidebar-hover); color: var(--sidebar-text); }
+.tz-trigger:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--sidebar-accent); }
+.tz-trigger > .icon { width: 15px; height: 15px; flex: none; opacity: 0.9; }
+.tz-trigger-text { display: grid; gap: 1px; min-width: 0; flex: 1; }
+.tz-trigger-primary {
+  color: var(--sidebar-text); font-size: var(--text-md); font-weight: 500;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.timezone-select:hover { color: var(--text); }
-.timezone-select select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.tz-trigger-secondary {
+  color: var(--sidebar-muted); font-size: var(--text-sm);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Points up while closed, because that is where it opens; down while open, because
+   that is what clicking it now does. */
+.tz-chevron { width: 14px; height: 14px; flex: none; opacity: 0.7; transform: rotate(180deg); transition: transform 120ms ease; }
+.tz-trigger.open .tz-chevron { transform: rotate(0deg); }
+
+/* Fixed and placed after measuring, so it floats over the page rather than stretching
+   the sidebar it was opened from. It opens upward: it lives in the bottom corner. */
+.tz-panel {
+  position: fixed; z-index: 30;
+  width: min(320px, calc(100vw - 16px)); max-height: min(400px, calc(100vh - 32px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--sidebar); color: var(--sidebar-text);
+  border: 1px solid var(--sidebar-border); border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+.tz-search {
+  display: flex; align-items: center; gap: var(--s2); flex: none;
+  padding: var(--s2) var(--s3); border-bottom: 1px solid var(--sidebar-border);
+}
+.tz-search .icon { width: 14px; height: 14px; flex: none; color: var(--sidebar-muted); }
+.tz-search input {
+  flex: 1; min-width: 0; padding: 2px 0;
+  background: none; border: 0; outline: none;
+  color: var(--sidebar-text); font-size: var(--text-md);
+}
+.tz-search input::placeholder { color: var(--sidebar-muted); }
+
+.tz-list { overflow-y: auto; overscroll-behavior: contain; padding: var(--s1); display: grid; gap: 1px; }
+.tz-option {
+  display: flex; align-items: center; gap: var(--s2); width: 100%; height: auto;
+  padding: 7px var(--s2); text-align: left; line-height: 1.35;
+  background: transparent; border: 0; border-radius: var(--radius-sm);
+  color: var(--sidebar-text); font: inherit;
+}
+/* Hover and keyboard share one highlight, so the arrows and the pointer cannot disagree
+   about which row is about to be chosen. */
+.tz-option[data-active="true"] { background: var(--sidebar-hover); }
+.tz-option.selected { background: var(--sidebar-active); }
+.tz-option > .icon { width: 14px; height: 14px; flex: none; color: var(--sidebar-accent); }
+.tz-option-text { display: grid; gap: 1px; min-width: 0; flex: 1; }
+.tz-option-primary { font-size: var(--text-md); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tz-option-secondary { color: var(--sidebar-muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tz-empty { display: grid; gap: 2px; padding: var(--s4) var(--s3); text-align: center; }
+.tz-empty b { font-size: var(--text-md); }
+.tz-empty span { color: var(--sidebar-muted); font-size: var(--text-sm); }
