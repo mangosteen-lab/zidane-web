@@ -383,6 +383,16 @@ export function Modal({ title, description, onClose, children, footer, width = "
 }) {
   const box = useRef<HTMLDivElement | null>(null);
   const titleId = useId();
+  /**
+   * Held in a ref so the effect below can run once, on mount.
+   *
+   * Depending on `onClose` directly re-runs the whole effect on every render, because
+   * almost every caller passes an inline `() => setOpen(false)` that is a new function
+   * each time. Re-running it re-focuses the dialog's first control — which scrolls a
+   * long body back to the top on every keystroke typed anywhere in it.
+   */
+  const close = useRef(onClose);
+  useEffect(() => { close.current = onClose; }, [onClose]);
   useEffect(() => {
     const self = Symbol("dialog");
     openDialogs.push(self);
@@ -395,7 +405,7 @@ export function Modal({ title, description, onClose, children, footer, width = "
     (first.find((node) => !node.classList.contains("modal-close")) ?? first[0] ?? box.current)?.focus();
     const key = (event: KeyboardEvent) => {
       if (openDialogs[openDialogs.length - 1] !== self) return;
-      if (event.key === "Escape") { event.stopPropagation(); onClose(); return; }
+      if (event.key === "Escape") { event.stopPropagation(); close.current(); return; }
       if (event.key !== "Tab") return;
       const nodes = focusable();
       if (!nodes.length) return;
@@ -412,7 +422,7 @@ export function Modal({ title, description, onClose, children, footer, width = "
       if (at >= 0) openDialogs.splice(at, 1);
       opener?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className={`modal modal-${width}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={box}>

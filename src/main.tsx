@@ -3729,6 +3729,10 @@ function SkillRepositoryPanel({ skills, maps, articles, reload, onStatus }: { sk
   const toast = useToast();
   const confirm = useConfirm(setError);
   const connected = Boolean(repository?.url) && (repository?.visibility === "public" || Boolean(repository?.token_configured));
+  // Reading a public repository needs no token; committing to one always does. Without
+  // this the export button is live on a connection that cannot possibly write, and the
+  // provider answers the attempt with a 401 that reads as a token being rejected.
+  const canExport = connected && Boolean(repository?.token_configured);
   const help = TOKEN_HELP[repository?.provider || (url.includes("gitlab") ? "gitlab" : "github")];
 
   async function load() {
@@ -3928,14 +3932,18 @@ function SkillRepositoryPanel({ skills, maps, articles, reload, onStatus }: { sk
           Commits {plural(skills, "skill")}, {plural(maps, "config map")} and {plural(articles, "article")}.
           A secret value goes by <b>name only</b> — its value stays here.
         </p>
+        {connected && !canExport && <Banner tone="warn">
+          This repository is public, so it reads without a token — but a commit never does.
+          Add an access token in <b>Repository settings</b> above to export.
+        </Banner>}
         <Field label="Git branch" help={`Created from ${branches?.default_branch || "the default branch"} if it does not exist yet.`}>
-          <input list="repo-branches" value={pushBranch} onChange={(event) => setPushBranch(event.target.value)} disabled={!connected} placeholder="new branch, or pick an existing one" />
+          <input list="repo-branches" value={pushBranch} onChange={(event) => setPushBranch(event.target.value)} disabled={!canExport} placeholder="new branch, or pick an existing one" />
           <datalist id="repo-branches">{(branches?.branches ?? []).map((name) => <option key={name} value={name} />)}</datalist>
         </Field>
         <Field label={<>Commit message <span className="muted">(optional)</span></>}>
-          <input value={message} onChange={(event) => setMessage(event.target.value)} disabled={!connected} placeholder="Export Zidane account resources" />
+          <input value={message} onChange={(event) => setMessage(event.target.value)} disabled={!canExport} placeholder="Export Zidane account resources" />
         </Field>
-        <button className="btn-secondary" onClick={push} disabled={!connected || busy !== "" || !pushBranch.trim() || (!skills && !maps && !articles)}>
+        <button className="btn-secondary" onClick={push} disabled={!canExport || busy !== "" || !pushBranch.trim() || (!skills && !maps && !articles)}>
           <Icon name="upload" /> {busy === "push" ? "Exporting…" : "Export to branch"}
         </button>
       </div>
