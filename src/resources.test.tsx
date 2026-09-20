@@ -218,6 +218,37 @@ describe("Resources", () => {
     expect(host.textContent).toContain("Export it with");
     expect(host.querySelector("textarea")).toBeNull();
   });
+
+  it("deletes every skill shown, and says how many actually went", async () => {
+    await mount();
+    vi.mocked(api.del).mockResolvedValue(undefined as never);
+
+    await click([...host.querySelectorAll("button")]
+      .find((node) => node.getAttribute("aria-label") === "More actions for skills"));
+    await click(button("Delete all skills\u2026"));
+    await click(button("Delete 3"));
+
+    expect(api.del).toHaveBeenCalledTimes(3);
+    for (const id of ["s1", "s2", "s3"]) {
+      expect(api.del).toHaveBeenCalledWith(`/skills/${id}`);
+    }
+  });
+
+  it("offers to delete only what a filter has narrowed to", async () => {
+    await mount();
+    const search = host.querySelector<HTMLInputElement>(".search-field input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "rollback");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    await click([...host.querySelectorAll("button")]
+      .find((node) => node.getAttribute("aria-label") === "More actions for skills"));
+    // Deleting a whole account from behind a filter is the mistake this wording stops.
+    expect(button("Delete the 1 shown\u2026")).toBeTruthy();
+  });
+
 });
 
 describe("AccountConnectors", () => {

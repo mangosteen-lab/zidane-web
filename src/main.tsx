@@ -3980,6 +3980,52 @@ export function Resources() {
       run: async () => { await api.del(`/skills/${item.skill_id}`); toast(<>Skill “{item.name}” deleted</>); await load(); },
     });
   }
+  /**
+   * Delete every skill the list is currently showing.
+   *
+   * Scoped to what is on screen rather than to the collection, because the list is
+   * filtered and a button that ignored the filter would delete things the person had
+   * just narrowed away — and the count they are agreeing to is the one they can see.
+   *
+   * There is no bulk route, so this is one request per skill, six at a time. A failure
+   * part-way leaves the rest deleted, which is why it reports how many actually went
+   * rather than announcing success.
+   */
+  function removeShownSkills() {
+    const doomed = shownSkills;
+    confirm.ask({
+      title: filtering ? "Delete the skills shown?" : "Delete every skill?",
+      name: plural(doomed.length, "skill"),
+      confirm: `Delete ${doomed.length}`,
+      blurb: <>
+        {filtering
+          ? <>Only the skills matching the current filter are deleted; the rest are untouched. </>
+          : <>Every skill on this account is deleted. </>}
+        Agents may no longer be able to use them after their next sync. Copies already imported are
+        not removed. This cannot be undone.
+      </>,
+      run: async () => {
+        let done = 0;
+        const queue = [...doomed];
+        const worker = async () => {
+          for (let item = queue.pop(); item; item = queue.pop()) {
+            await api.del(`/skills/${item.skill_id}`);
+            done += 1;
+          }
+        };
+        try {
+          await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+        } finally {
+          // Whatever happened, the list has to catch up with it — half a delete is still
+          // a delete, and leaving the rows on screen invites a second attempt.
+          toast(done === doomed.length
+            ? <>{plural(done, "skill")} deleted</>
+            : <>{done} of {doomed.length} skills deleted</>);
+          await load();
+        }
+      },
+    });
+  }
   function removeMap(item: ConfigMap) {
     confirm.ask({
       title: "Delete config map?", name: item.title || item.name, confirm: "Delete config map",
@@ -4095,7 +4141,15 @@ export function Resources() {
     <Tabs items={sections} value={section} onChange={(next) => { setSection(next); setQuery(""); }} label="Resource kind" />
 
     <Card className="resource-card">
-      <SectionHeader title={copy.label} description={copy.blurb} />
+      <SectionHeader
+        title={copy.label}
+        description={copy.blurb}
+        actions={section === "skills" && shownSkills.length > 0 && <OverflowMenu label="More actions for skills">
+          <MenuItem icon="trash" danger onClick={removeShownSkills}>
+            {filtering ? `Delete the ${shownSkills.length} shown…` : "Delete all skills…"}
+          </MenuItem>
+        </OverflowMenu>}
+      />
       {(total > 0 || filtering) && toolbar}
 
       {section === "skills" && (skills.length || !loaded
