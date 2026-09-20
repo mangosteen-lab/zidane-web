@@ -12,6 +12,8 @@
  * exact instant belongs in a `title`, which `exactTime` is for.
  */
 
+import { timeZone } from "./timezone";
+
 /** Timestamps arrive in seconds from the control plane and in milliseconds from task windows. */
 function toDate(value: number): Date {
   return new Date(value * (value < 10_000_000_000 ? 1000 : 1));
@@ -21,13 +23,13 @@ export const EM_DASH = "—";
 
 /** The full instant, for a tooltip on something already shown in short form. */
 export function exactTime(value?: number | null): string {
-  return value ? toDate(value).toLocaleString() : EM_DASH;
+  return value ? toDate(value).toLocaleString([], { timeZone: timeZone() }) : EM_DASH;
 }
 
 /** `Aug 28, 2026` — a date a person reads, rather than a locale's numeric stamp. */
 export function formatDay(value?: number | null): string {
   if (!value) return EM_DASH;
-  return toDate(value).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  return toDate(value).toLocaleDateString([], { timeZone: timeZone(), month: "short", day: "numeric", year: "numeric" });
 }
 
 /**
@@ -39,14 +41,18 @@ export function formatDay(value?: number | null): string {
 export function formatStamp(value?: number | null): string {
   if (!value) return EM_DASH;
   const at = toDate(value);
-  const sameYear = at.getFullYear() === new Date().getFullYear();
-  const day = at.toLocaleDateString([], { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
-  return `${day} · ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  const zone = timeZone();
+  // Which year it is has to be asked in the same zone the date is written in, or a
+  // December evening in Auckland drops the year a browser in London still needs.
+  const yearIn = (date: Date) => date.toLocaleDateString("en", { timeZone: zone, year: "numeric" });
+  const sameYear = yearIn(at) === yearIn(new Date());
+  const day = at.toLocaleDateString([], { timeZone: zone, month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+  return `${day} · ${at.toLocaleTimeString([], { timeZone: zone, hour: "numeric", minute: "2-digit" })}`;
 }
 
 /** Just the clock: `4:50 PM`. */
 export function clockTime(value?: number | null): string {
-  return value ? toDate(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : EM_DASH;
+  return value ? toDate(value).toLocaleTimeString([], { timeZone: timeZone(), hour: "numeric", minute: "2-digit" }) : EM_DASH;
 }
 
 /**

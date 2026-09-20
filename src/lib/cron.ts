@@ -6,6 +6,8 @@
  * "at 02:00 UTC" before they save, rather than discovering the typo tomorrow morning.
  */
 
+import { browserZone, timeZone, zoneOffset } from "./timezone";
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const FIELDS = [
@@ -18,7 +20,7 @@ const FIELDS = [
 
 export type CronDescription = { ok: true; text: string } | { ok: false; error: string };
 
-export function describeCron(expression: string): CronDescription {
+export function describeCron(expression: string, zone = timeZone()): CronDescription {
   const parts = String(expression ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (parts.length !== 5) return { ok: false, error: "Five fields: minute hour day-of-month month day-of-week" };
   const fields: number[][] = [];
@@ -33,7 +35,15 @@ export function describeCron(expression: string): CronDescription {
   let when: string;
   if (everyMinute && everyHour) when = "Every minute";
   else if (!everyMinute && !everyHour && minutes.length * hours.length <= 24) {
-    when = `At ${hours.flatMap((hour) => minutes.map((minute) => `${pad(hour)}:${pad(minute)}`)).join(", ")} UTC`;
+    const clock = hours.flatMap((hour) => minutes.map((minute) => [hour, minute] as const));
+    when = `At ${clock.map(([hour, minute]) => `${pad(hour)}:${pad(minute)}`).join(", ")} UTC`;
+    // The agent fires on UTC, so that stays the statement; this is the same instant read
+    // where the person is. Computed from today's offset, which is the only honest answer
+    // a repeating expression has — a zone on summer time reads differently in January.
+    // Named from the zone that was actually converted to, not from the preference:
+    // they agree by default, and a caller passing one explicitly means that one.
+    const local = localClock(clock, zone);
+    if (local) when += ` · ${local} ${zone || browserZone()}`;
   } else if (everyHour) when = `At minute ${minutes.join(", ")} of every hour`;
   else when = `At minute ${minutes.join(", ")} past hour ${hours.join(", ")} UTC`;
 
@@ -44,6 +54,24 @@ export function describeCron(expression: string): CronDescription {
   // Standard cron: two restricted day fields are a union, so say so rather than imply "and".
   const joined = daysOfWeek.length !== 7 && daysOfMonth.length !== 31 ? extra.join(" or ") : extra.join(" ");
   return { ok: true, text: [when, joined].filter(Boolean).join(" ") };
+}
+
+/**
+ * The same UTC wall-clock times, read in `zone`.
+ *
+ * Returns "" when the zone is UTC anyway, so a reader in UTC is not told the same time
+ * twice. Built from a real instant rather than by adding an offset, which is what makes
+ * a half-hour zone and today's daylight saving both come out right.
+ */
+function localClock(clock: ReadonlyArray<readonly [number, number]>, zone?: string): string {
+  const today = new Date();
+  const instant = (hour: number, minute: number) =>
+    Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour, minute);
+  if (!clock.length || !zoneOffset(instant(clock[0][0], clock[0][1]), zone)) return "";
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: zone || undefined, hour12: false, hour: "2-digit", minute: "2-digit",
+  });
+  return clock.map(([hour, minute]) => format.format(instant(hour, minute))).join(", ");
 }
 
 function parseField(part: string, field: (typeof FIELDS)[number]): number[] {
@@ -83,18 +111,33 @@ function boundary(text: string, field: (typeof FIELDS)[number]): number {
   return value;
 }
 
-/** A local datetime-local input value from an epoch-millisecond timestamp, and back. */
-export function toLocalInput(at?: number | null): string {
+/**
+ * A `datetime-local` value from an instant, and back, in the chosen zone.
+ *
+ * The control has no timezone of its own, so somebody reading "14:00" in a form has to
+ * be reading it in the same zone as the list beside it — otherwise a window typed on a
+ * laptop set to Shanghai means something else on the row it created.
+ */
+export function toLocalInput(at?: number | null, zone = timeZone()): string {
   if (!at) return "";
-  const date = new Date(at);
-  const offset = date.getTimezoneOffset() * 60_000;
-  return new Date(at - offset).toISOString().slice(0, 16);
+  return new Date(at + zoneOffset(at, zone) * 60_000).toISOString().slice(0, 16);
 }
 
-export function fromLocalInput(value: string): number | null {
+export function fromLocalInput(value: string, zone = timeZone()): number | null {
   if (!value) return null;
-  const at = Date.parse(value);
-  return Number.isFinite(at) ? at : null;
+  // Matched rather than handed to `Date.parse`, which is lenient enough to read a year
+  // out of "not a date" and return an instant for it.
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value);
+  if (!parts) return null;
+  const [, year, month, day, hour, minute] = parts.map(Number);
+  const wall = Date.UTC(year, month - 1, day, hour, minute);
+  if (!Number.isFinite(wall)) return null;
+  // The offset depends on the instant, and the instant is what is being solved for, so
+  // guess with the offset at the wall time and correct once if the guess crossed a
+  // daylight-saving boundary. A second pass is enough for every real zone.
+  const first = wall - zoneOffset(wall, zone) * 60_000;
+  const second = wall - zoneOffset(first, zone) * 60_000;
+  return second;
 }
 
 /**

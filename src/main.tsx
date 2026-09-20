@@ -16,6 +16,8 @@ import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources, SYNC_HELP, connectorsSupported, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { AgentConnectors as AgentConnectorsPanel, ConnectorFromTemplate, ConnectorPicker } from "./components/connectors";
 import { GitIntegration, type SkillRepository } from "./components/gitIntegration";
+import { TimezoneSelect } from "./components/timezone";
+import { useTimezone } from "./lib/timezone";
 import { KnowledgeRepoForm, type SkillTemplate, SkillTemplatePicker } from "./components/skillTemplates";
 import { ServiceMark, hasServiceMark } from "./components/serviceMarks";
 import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
@@ -4399,6 +4401,10 @@ const NAV: [string, string, IconName][] = [
 export function App() {
   const [authenticated, setAuthenticated] = useState(isAuthenticated());
   const [theme, setTheme] = useTheme();
+  // Subscribed here rather than where times are drawn: the formatters read the zone from
+  // a module, so nothing below would know to render again. This is the one place that
+  // re-renders all of them.
+  useTimezone();
   const [page, setPage] = useState(() => location.hash.replace(/^#\/?/, "") || "fleet");
   useEffect(() => {
     const changed = () => setPage(location.hash.replace(/^#\/?/, "") || "fleet");
@@ -4448,6 +4454,7 @@ export function App() {
       })}
       <div className="sidebar-footer">
         <ThemeToggle theme={theme} onChange={setTheme} />
+        <TimezoneSelect />
         <button onClick={() => logout().then(() => { forgetMe(); setAuthenticated(false); })}><Icon name="back" />Sign out</button>
       </div>
     </nav>

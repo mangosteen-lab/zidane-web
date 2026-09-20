@@ -3,13 +3,13 @@ import { describeCron, filterSkills, fromLocalInput, relativeTime, toLocalInput 
 
 describe("describeCron", () => {
   it("reads a schedule back in plain English", () => {
-    expect(describeCron("0 2 * * *")).toEqual({ ok: true, text: "At 02:00 UTC" });
-    expect(describeCron("30 9 * * mon-fri")).toEqual({ ok: true, text: "At 09:30 UTC on Mon, Tue, Wed, Thu, Fri" });
-    expect(describeCron("*/15 * * * *")).toEqual({ ok: true, text: "At minute 0, 15, 30, 45 of every hour" });
-    expect(describeCron("* * * * *")).toEqual({ ok: true, text: "Every minute" });
-    expect(describeCron("0 0 1 jan *")).toEqual({ ok: true, text: "At 00:00 UTC on day 1 of the month in Jan" });
+    expect(describeCron("0 2 * * *", "UTC")).toEqual({ ok: true, text: "At 02:00 UTC" });
+    expect(describeCron("30 9 * * mon-fri", "UTC")).toEqual({ ok: true, text: "At 09:30 UTC on Mon, Tue, Wed, Thu, Fri" });
+    expect(describeCron("*/15 * * * *", "UTC")).toEqual({ ok: true, text: "At minute 0, 15, 30, 45 of every hour" });
+    expect(describeCron("* * * * *", "UTC")).toEqual({ ok: true, text: "Every minute" });
+    expect(describeCron("0 0 1 jan *", "UTC")).toEqual({ ok: true, text: "At 00:00 UTC on day 1 of the month in Jan" });
     // Standard cron unions two restricted day fields, so the wording must not say "and".
-    expect(describeCron("0 0 1 * mon").ok && describeCron("0 0 1 * mon")).toMatchObject({
+    expect(describeCron("0 0 1 * mon", "UTC").ok && describeCron("0 0 1 * mon", "UTC")).toMatchObject({
       text: "At 00:00 UTC on Mon or on day 1 of the month",
     });
   });

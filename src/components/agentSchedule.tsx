@@ -30,7 +30,8 @@ const BLANK: Draft = { name: "", description: "", schedule: "0 2 * * *", skills:
 
 const SCHEDULE_HELP = `Standard five-field cron, evaluated in UTC: minute hour day-of-month month day-of-week.
 Examples — "0 2 * * *" every day at 02:00, "*/15 9-17 * * mon-fri" every 15 minutes during weekday office hours, "0 0 1 * *" the first of each month.
-A run that is missed while the agent is offline is not made up: the schedule resumes at its next firing.`;
+A run that is missed while the agent is offline is not made up: the schedule resumes at its next firing.
+The expression is always UTC; the reading beside it is the same time in your chosen timezone, at today's offset — a zone that observes daylight saving reads an hour differently for part of the year.`;
 
 /**
  * Scheduled tasks arrived with agent storage version 4; an older agent has no crontab
