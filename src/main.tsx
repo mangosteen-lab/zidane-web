@@ -15,6 +15,7 @@ import {
 import { AgentSchedule } from "./components/agentSchedule";
 import { AgentResources, SYNC_HELP, connectorsSupported, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { AgentConnectors as AgentConnectorsPanel, ConnectorFromTemplate, ConnectorPicker } from "./components/connectors";
+import { KnowledgeRepoForm, type SkillTemplate, SkillTemplatePicker } from "./components/skillTemplates";
 import { ServiceMark, hasServiceMark } from "./components/serviceMarks";
 import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
@@ -3618,9 +3619,11 @@ function ArticleViewer({ item, articles, edit, cancel }: { item: Article; articl
   </section>;
 }
 
-function SkillEditor({ initial, agents, done, cancel }: { initial?: AccountSkillDetail; agents: Agent[]; done: () => void; cancel: () => void }) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [content, setContent] = useState(initial?.content ?? "---\nname: new-skill\ndescription: Describe when this skill should be used.\n---\n\n# New skill\n\nAdd the skill instructions here.\n");
+function SkillEditor({ initial, seed, agents, done, cancel }: { initial?: AccountSkillDetail; seed?: { name: string; content: string }; agents: Agent[]; done: () => void; cancel: () => void }) {
+  const [name, setName] = useState(initial?.name ?? seed?.name ?? "");
+  // A template lands here rather than saving itself, so what it generated is read and
+  // edited before it is written — and the save path stays the one every skill takes.
+  const [content, setContent] = useState(initial?.content ?? seed?.content ?? "---\nname: new-skill\ndescription: Describe when this skill should be used.\n---\n\n# New skill\n\nAdd the skill instructions here.\n");
   const [scope, setScope] = useState<SkillScope>(initial ? { visibility: initial.visibility, agent_ids: initial.agent_ids } : DEFAULT_SCOPE);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -4205,6 +4208,10 @@ export function Resources() {
   const [sharingCategory, setSharingCategory] = useState<SkillCategory | null>(null);
   const [repository, setRepository] = useState<SkillRepository | null>(null);
   const [editingSkill, setEditingSkill] = useState<AccountSkillDetail | "new" | null>(null);
+  // Which template is being started, and what it generated. The seed only ever reaches a
+  // "new" editor, so re-editing an existing skill can never pick it up.
+  const [skillTemplate, setSkillTemplate] = useState<SkillTemplate | "pick" | null>(null);
+  const [skillSeed, setSkillSeed] = useState<{ name: string; content: string } | null>(null);
   const [editingMap, setEditingMap] = useState<ConfigMap | "new" | null>(null);
   const [editingArticle, setEditingArticle] = useState<Article | "new" | null>(null);
   // What is being read. A viewer hands its own item to the editor, so opening the form
@@ -4276,7 +4283,11 @@ export function Resources() {
     setViewingSkill(null); setViewingMap(null); setViewingArticle(null);
     toast(what); void load();
   }
-  if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} agents={agents} done={() => saved(editingSkill === "new" ? "Skill created" : "Skill updated")} cancel={() => setEditingSkill(null)} />;
+  if (skillTemplate === "knowledge-repo") return <KnowledgeRepoForm
+    done={(seed) => { setSkillTemplate(null); setSkillSeed(seed); setEditingSkill("new"); }}
+    cancel={() => setSkillTemplate(null)}
+  />;
+  if (editingSkill) return <SkillEditor initial={editingSkill === "new" ? undefined : editingSkill} seed={editingSkill === "new" ? skillSeed ?? undefined : undefined} agents={agents} done={() => { setSkillSeed(null); saved(editingSkill === "new" ? "Skill created" : "Skill updated"); }} cancel={() => { setSkillSeed(null); setEditingSkill(null); }} />;
   if (editingMap) return <ConfigMapEditor initial={editingMap === "new" ? undefined : editingMap} agents={agents} done={() => saved(editingMap === "new" ? "Config map created" : "Config map updated")} cancel={() => setEditingMap(null)} />;
   if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={() => saved(editingArticle === "new" ? "Article created" : "Article updated")} cancel={() => setEditingArticle(null)} />;
   // Reading comes after editing: opening the form from a viewer leaves the viewer behind
@@ -4304,7 +4315,7 @@ export function Resources() {
 
   const sections = [["skills", "Skills", skills.length], ["config", "Config maps", maps.length], ["knowledge", "Knowledge", articles.length]] as const;
   const copy = RESOURCE_COPY[section];
-  const create = () => (section === "skills" ? setEditingSkill("new") : section === "config" ? setEditingMap("new") : setEditingArticle("new"));
+  const create = () => (section === "skills" ? setSkillTemplate("pick") : section === "config" ? setEditingMap("new") : setEditingArticle("new"));
   const shown = section === "skills" ? shownSkills.length : section === "config" ? shownMaps.length : shownArticles.length;
   const total = section === "skills" ? skills.length : section === "config" ? maps.length : articles.length;
   const sync = [repository?.last_export, repository?.last_import]
@@ -4350,6 +4361,11 @@ export function Resources() {
     />
 
     <ErrorNotice error={error} retry={load} title="Unable to load resources." />
+
+    {skillTemplate === "pick" && <SkillTemplatePicker
+      onPick={(template) => (template === "blank" ? (setSkillTemplate(null), setEditingSkill("new")) : setSkillTemplate(template))}
+      onClose={() => setSkillTemplate(null)}
+    />}
 
     {sharingCategory && <CategoryShare
       category={sharingCategory}
