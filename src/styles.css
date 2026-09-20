@@ -664,6 +664,7 @@ table { width: 100%; border-collapse: collapse; }
 }
 .modal-sm { width: min(440px, 100%); }
 .modal-lg { width: min(780px, 100%); }
+.modal-xl { width: min(920px, 100%); }
 /* A modal never scrolls sideways: a long word wraps, a wide child is the child's
    problem to solve with its own scroller. */
 .modal, .modal-body { min-width: 0; overflow-x: hidden; }
@@ -1878,3 +1879,39 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
   display: inline-flex; align-items: center; gap: 6px; margin-top: 4px;
   color: var(--muted); font-size: var(--text-sm);
 }
+
+
+/* --- git integration ----------------------------------------------------- */
+
+/*
+ * The connection state lives in the modal head, which does not scroll.
+ *
+ * It is what the dialog is opened to read, and it was previously four rows down in a
+ * body long enough to lose it. Every child is phrasing content, so it is still a valid
+ * child of the `<p>` the head puts a description in.
+ */
+.git-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2);
+  margin-top: var(--s3);
+}
+.git-summary-repo {
+  color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: min(340px, 100%);
+}
+.git-tested { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-size: var(--text-sm); }
+.git-tested svg { width: 14px; height: 14px; }
+
+/*
+ * Import and export are alternatives, not steps, so they sit side by side where there
+ * is room. `start` rather than `stretch`: export carries two fields to import's one,
+ * and matching their heights would only pad the shorter one with nothing.
+ */
+.git-flows { display: grid; gap: var(--s3); align-items: start; }
+@media (min-width: 760px) {
+  .git-flows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .git-flows .modal-section { margin-bottom: 0; }
+}
+.git-flows .detail-value, .git-flows select { width: 100%; }
+
+/* A badge that sits inside a field label rather than in a row of its own. */
+.badge-inline { margin-left: 6px; vertical-align: middle; }

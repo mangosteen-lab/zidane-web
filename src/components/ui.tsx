@@ -377,7 +377,7 @@ const openDialogs: symbol[] = [];
 
 export function Modal({ title, description, onClose, children, footer, width = "md", bodyClassName }: {
   title: ReactNode; description?: ReactNode; onClose: () => void; children?: ReactNode;
-  footer?: ReactNode; width?: "sm" | "md" | "lg";
+  footer?: ReactNode; width?: "sm" | "md" | "lg" | "xl";
   /** For a body that manages its own scrolling, such as a picker with a fixed search. */
   bodyClassName?: string;
 }) {
