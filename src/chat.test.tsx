@@ -19,6 +19,13 @@ const AGENT = {
   capacity: 2, status: "online", online: true, last_seen: 1_760_000_000, capabilities: {},
   telemetry: { capacity_used: 1, llm: { provider: "anthropic", model: "claude-opus-4" } },
 };
+// A second agent with a skill the first does not have, so a menu that leaked across
+// agents would be visible rather than merely possible.
+const SECOND_AGENT = {
+  agent_id: "a2", name: "deployer", agent_version: "1.0.0", description: "Release agent",
+  capacity: 2, status: "online", online: true, last_seen: 1_760_000_000, capabilities: {},
+  telemetry: { capacity_used: 0, llm: { provider: "anthropic", model: "claude-opus-4" } },
+};
 const TOPIC = {
   thread_id: "t1", agent_id: "a1", room_id: null, parent_message_id: "m1",
   title: "fix the flaky search test", status: "live", reply_count: 1,
@@ -75,7 +82,10 @@ describe("Chat", () => {
       if (path === "/rooms/r3/messages") return { items: [
         { message_id: "m9", author_type: "user", author_id: "u2", author_name: "Bob", text: "@reviewer look at the launch checklist", created: 1_760_000_000 },
       ], working: [] };
-      if (path === "/agents") return { items: [{ ...AGENT, working }] };
+      if (path === "/agents") return { items: [{ ...AGENT, working }, SECOND_AGENT] };
+      if (path === "/agents/a2/skills") return { items: [{ name: "deploy-prod", description: "Ship it." }] };
+      if (path === "/agents/a2/messages") return { items: [], pending: [] };
+      if (path === "/agents/a2/follow-ups") return { items: [] };
       if (path === "/chat/activity") return { rooms: [], agents: [] };
       if (path === "/agents/a1/messages") return { items: [OPENING], pending: [] };
       if (path === "/rooms/r1/messages") return { items: [] };
@@ -246,6 +256,38 @@ describe("Chat", () => {
     expect(option.map((node) => node.textContent)).toEqual(["$pr-fillFill in a pull request."]);
     await act(async () => { option[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
     expect(host.querySelector("textarea")!.value).toBe("$pr-fill ");
+  });
+
+  it("offers only the skills the agent being talked to actually has", async () => {
+    await mount({ open: { agentId: "a1" } });
+    const box = await type("$");
+    await act(async () => {
+      box.setSelectionRange(1, 1);
+      box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const shown = [...host.querySelectorAll(".mention-menu button")].map((node) => node.textContent ?? "");
+    // `deploy-prod` belongs to the other agent. Offering it here proposes a command this
+    // agent will not resolve, and reads as a capability it does not have.
+    expect(shown.some((label) => label.includes("pr-fill"))).toBe(true);
+    expect(shown.some((label) => label.includes("deploy-prod"))).toBe(false);
+    expect(api.get).not.toHaveBeenCalledWith("/agents/a2/skills");
+  });
+
+  it("offers every agent's skills in a room, because no agent is named yet", async () => {
+    // A command is only a command as the *first* token of a message, and the `@mention`
+    // that picks an agent comes after it — so at the moment `$` is typed there is no
+    // target to filter by, and the union is the only answer available. Recorded here
+    // because it reads like the leak it is not: in a direct conversation the same menu
+    // is scoped to one agent (see the test above).
+    await mount();
+    const box = await type("$");
+    await act(async () => {
+      box.setSelectionRange(1, 1);
+      box.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const shown = [...host.querySelectorAll(".mention-menu button")].map((node) => node.textContent ?? "");
+    expect(shown.join(" ")).toContain("pr-fill");
+    expect(shown.join(" ")).toContain("deploy-prod");
   });
 
   it("shows that the agent is coming back to this conversation, and can be called off", async () => {
