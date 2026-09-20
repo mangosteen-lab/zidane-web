@@ -17,9 +17,19 @@ vi.mock("./lib/api", () => ({
 }));
 
 const SKILL = {
-  skill_id: "s1", name: "incident-response", size_bytes: 240,
+  skill_id: "s1", name: "incident-response", category: "ops", size_bytes: 240,
   visibility: "all", agent_ids: [], updated_at: 1_760_000_000,
 };
+// One that defers to its category, and one with no category at all.
+const FOLLOWER = {
+  skill_id: "s2", name: "rollback", category: "ops", size_bytes: 120,
+  visibility: "category", agent_ids: [], updated_at: 1_760_000_000,
+};
+const LOOSE = {
+  skill_id: "s3", name: "notes", category: "", size_bytes: 80,
+  visibility: "all", agent_ids: [], updated_at: 1_760_000_000,
+};
+const CATEGORY = { name: "ops", skills: 2, following: 1, visibility: "selected", agent_ids: ["a1"] };
 const SKILL_BODY = "---\nname: incident-response\ndescription: Page the on-call.\n---\n\n# Incident response\n\nRing the on-call engineer first.\n";
 const MAP = {
   config_map_id: "c1", name: "confluence", title: "Confluence", description: "Wiki access",
@@ -74,7 +84,8 @@ describe("Resources", () => {
 
   beforeEach(() => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
-      if (path === "/skills") return { items: [SKILL] };
+      if (path === "/skills") return { items: [SKILL, FOLLOWER, LOOSE] };
+      if (path === "/skill-categories") return { items: [CATEGORY] };
       if (path === "/config-maps") return { items: [MAP] };
       if (path === "/knowledge") return { items: [ARTICLE] };
       if (path === "/agents") return { items: [] };
@@ -125,6 +136,70 @@ describe("Resources", () => {
     expect(api.get).not.toHaveBeenCalled();
   });
 
+  it("filters skills by category, and shares a whole one at once", async () => {
+    await mount();
+    expect(host.textContent).toContain("incident-response");
+    expect(host.textContent).toContain("rollback");
+    expect(host.textContent).toContain("notes");
+
+    // The category chip on a row filters to it, which is the shortest path from
+    // "what is this" to "show me the rest".
+    const chip = [...host.querySelectorAll("button.chip")].find((node) => node.textContent === "ops");
+    await click(chip);
+    expect(host.textContent).toContain("incident-response");
+    expect(host.textContent).not.toContain("notes");
+
+    // Sharing is offered for the category being looked at, and says how many skills
+    // it would actually move — the ones that follow it, not every skill in it.
+    const share = [...host.querySelectorAll("button")].find((node) => node.textContent?.includes("Share ops"));
+    await click(share);
+    expect(host.textContent).toContain("1 skill of 2 follow this category");
+
+    // Unticked, it leaves the skills that state their own visibility alone — which is
+    // what makes a per-skill setting worth having.
+    expect(host.textContent).toContain("Left alone: 1 skill with a visibility set on the skill itself");
+    vi.mocked(api.put).mockResolvedValue({ following: 1, adopted: 0 } as never);
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent === "Save"));
+    expect(api.put).toHaveBeenCalledWith("/skill-categories/ops", {
+      visibility: "selected",
+      agent_ids: ["a1"],
+      adopt_all: false,
+    });
+  });
+
+  it("can switch every skill in a category over in the same action", async () => {
+    await mount();
+    await click([...host.querySelectorAll("button.chip")].find((node) => node.textContent === "ops"));
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent?.includes("Share ops")));
+
+    // The tick says what it will do before it does it, including that it replaces
+    // what those skills say now.
+    const tick = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await click(tick);
+    expect(host.textContent).toContain("switch 1 skill to follow this category, replacing what is set on each one now");
+
+    vi.mocked(api.put).mockResolvedValue({ following: 2, adopted: 1 } as never);
+    await click([...host.querySelectorAll("button")].find((node) => node.textContent === "Save"));
+    expect(api.put).toHaveBeenCalledWith("/skill-categories/ops", {
+      visibility: "selected",
+      agent_ids: ["a1"],
+      adopt_all: true,
+    });
+  });
+
+  it("shows where a skill reaches, whoever decided it", async () => {
+    await mount();
+    const badges = [...host.querySelectorAll(".badge")].map((node) => ({
+      text: node.textContent,
+      title: node.getAttribute("title"),
+    }));
+    // Its own setting, stated plainly.
+    expect(badges.some((b) => b.text === "All agents" && b.title === "Set on this skill")).toBe(true);
+    // The one that defers reads as the category's answer — one selected agent — and
+    // says where that answer came from rather than showing the word "category".
+    expect(badges.some((b) => b.text === "1 agent" && b.title === "Follows the ops category")).toBe(true);
+  });
+
   it("shows a config map's values, and never a secret's", async () => {
     await mount();
     await click(tab("Config maps"));
@@ -152,6 +227,7 @@ describe("AccountConnectors", () => {
   beforeEach(() => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/skills") return { items: [] };
+      if (path === "/skill-categories") return { items: [] };
       if (path === "/config-maps") return { items: [] };
       if (path === "/knowledge") return { items: [] };
       if (path === "/agents") return { items: [] };

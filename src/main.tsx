@@ -4,7 +4,7 @@ import "./styles.css";
 import { AccountSchedule } from "./components/accountSchedule";
 import { CopyButton, CopyableId, IconButton, MenuItem, OverflowMenu, useCopy } from "./components/controls";
 import { Icon, IconName } from "./components/icons";
-import { ArticleView, ConfigView, Fact, SkillView } from "./components/resourceView";
+import { ArticleView, ConfigView, Fact, SkillView, categoryOf } from "./components/resourceView";
 import { ThemeToggle, useTheme } from "./components/theme";
 import { ToastProvider, useToast } from "./components/toast";
 import {
@@ -32,7 +32,7 @@ import {
 } from "./lib/format";
 import { EMOJI, emojiLabel, searchEmoji } from "./lib/emoji";
 import { defaultModelSelection, modelCatalogFromCapabilities } from "./lib/modelCatalog";
-import { DEFAULT_SCOPE, Scope, Visibility, describeScope, scopeOf, toggleAgent, visibleToAgent } from "./lib/scope";
+import { CategoryScope, DEFAULT_SCOPE, Scope, SkillLike, SkillScope, Visibility, describeScope, describeSkillScope, resolveSkillScope, scopeOf, toggleAgent, visibleToAgent } from "./lib/scope";
 import { Markdown, MentionText } from "./lib/markdown";
 import { Turn, conversationFromEvents } from "./lib/conversation";
 import { relativeTime } from "./lib/cron";
@@ -70,8 +70,15 @@ type LLMAuthFlow = {
   status: string; configured: boolean; source?: string; error?: string;
   event?: Record<string, any>; prompt?: LLMAuthPrompt;
 };
-type AccountSkill = Scope & { skill_id: string; name: string; size_bytes: number; updated_at: number };
+type AccountSkill = SkillScope & { skill_id: string; name: string; category: string; size_bytes: number; updated_at: number };
 type AccountSkillDetail = AccountSkill & { content: string };
+/**
+ * A category, which nobody creates: it exists because skills declare it.
+ *
+ * `following` is how many of them defer to it, and so how many a change here would
+ * actually move — the rest state their own visibility and outrank it.
+ */
+type SkillCategory = CategoryScope & { skills: number; following: number };
 type Room = {
   room_id: string; name: string; is_default: boolean;
   // Set on a room shared with the organization; a personal room has none of these.
@@ -2931,15 +2938,105 @@ function VisibilityBadge({ item }: { item: Partial<Scope> }) {
   >{describeScope(item)}</Badge>;
 }
 
-function VisibilityPicker({ agents, scope, setScope }: { agents: Agent[]; scope: Scope; setScope: (scope: Scope) => void }) {
+/**
+ * Who may import this resource.
+ *
+ * `category` is offered only when the caller passes one, so a config map — which has no
+ * category — cannot be given a visibility that means nothing for it.
+ */
+/**
+ * Share a whole category, for the skills that follow it.
+ *
+ * It says plainly how many skills that is, because the number is the point: a category
+ * nothing follows can be narrowed all day and change nothing, and somebody who has just
+ * done that deserves to be told rather than left believing it worked.
+ */
+function CategoryShare({ category, agents, done, cancel }: {
+  category: SkillCategory; agents: Agent[]; done: (summary: string) => void; cancel: () => void;
+}) {
+  const [scope, setScope] = useState<Scope>({ visibility: category.visibility, agent_ids: category.agent_ids });
+  // Off by default: it discards a visibility somebody set on a skill deliberately.
+  const [adoptAll, setAdoptAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const holdouts = category.skills - category.following;
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.put<{ following: number; adopted: number }>(
+        `/skill-categories/${encodeURIComponent(category.name)}`,
+        { ...scope, adopt_all: adoptAll },
+      );
+      const moved = result.adopted
+        ? `${category.name}: ${plural(result.following, "skill")} now follow it, ${result.adopted} switched over`
+        : `${category.name}: ${plural(result.following, "skill")} updated`;
+      done(result.following ? moved : `${category.name} saved — no skill follows it yet`);
+    } catch (exception) { setError(exception); }
+    finally { setBusy(false); }
+  }
+  return <Modal
+    title={`Share the ${category.name} category`}
+    description={category.following
+      ? `${plural(category.following, "skill")} of ${category.skills} follow this category. The rest state their own visibility and are not affected.`
+      : `None of the ${plural(category.skills, "skill")} in this category follow it yet — tick the box below, or set one to “Follow category”, for this to reach anything.`}
+    onClose={cancel}
+    footer={<>
+      <button className="btn-secondary" onClick={cancel}>Cancel</button>
+      <button className="btn-primary" onClick={save} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+    </>}
+  >
+    <ErrorNotice error={error} />
+    <VisibilityPicker agents={agents} scope={scope} setScope={(next) => setScope(next as Scope)} />
+    {/* The bridge between the two levels. Sharing a category reaches only the skills
+        that defer to it, which is what makes a per-skill setting worth having — but
+        somebody who has just narrowed a category usually means all of it. */}
+    {holdouts > 0 && <Field
+      label="Skills with a visibility of their own"
+      help={adoptAll
+        ? `Saving will switch ${plural(holdouts, "skill")} to follow this category, replacing what is set on each one now. You can set any of them back afterwards.`
+        : `Left alone: ${plural(holdouts, "skill")} with a visibility set on the skill itself.`}
+    >
+      <label className="selection-row">
+        <input type="checkbox" checked={adoptAll} onChange={() => setAdoptAll(!adoptAll)} />
+        <span><b>Apply to every skill in {category.name}</b><small>Make them all follow the category from now on</small></span>
+      </label>
+    </Field>}
+  </Modal>;
+}
+
+/**
+ * A skill's visibility, resolved.
+ *
+ * It shows where the skill actually reaches rather than the word "category", because
+ * that is the question being asked — with a mark saying the answer is coming from
+ * somewhere that can be changed in one place.
+ */
+function SkillVisibilityBadge({ item, categories }: { item: SkillLike; categories: CategoryScope[] }) {
+  const { label, inherited, title } = describeSkillScope(item, categories);
+  const resolved = resolveSkillScope(item, categories).visibility;
+  const tone: Tone = resolved === "selected" ? "info" : resolved === "none" ? "warn" : "neutral";
+  return <Badge tone={tone} title={title}>
+    {inherited && <Icon name="stack" />}{label}
+  </Badge>;
+}
+
+function VisibilityPicker({ agents, scope, setScope, category }: {
+  agents: Agent[]; scope: SkillScope; setScope: (scope: SkillScope) => void; category?: string;
+}) {
   return <Field
     label="Agent visibility"
-    help="Only a visible resource can be imported into an agent, used as one of its credentials, or refreshed by an account sync. Revoking visibility removes the imported copy on the agent's next sync."
+    help={category !== undefined
+      ? <>Only a visible skill can be imported into an agent or refreshed by an account sync. <b>Follow category</b> takes its answer from the category, so one change covers every skill that follows it; anything else set here outranks the category.</>
+      : "Only a visible resource can be imported into an agent, used as one of its credentials, or refreshed by an account sync. Revoking visibility removes the imported copy on the agent's next sync."}
   >
-    <select value={scope.visibility} onChange={(event) => setScope({ ...scope, visibility: event.target.value as Scope["visibility"] })}>
+    <select value={scope.visibility} onChange={(event) => setScope({ ...scope, visibility: event.target.value as SkillScope["visibility"] })}>
       <option value="all">All agents in this account</option>
       <option value="selected">Only the agents I choose</option>
       <option value="none">No agents</option>
+      {category !== undefined && <option value="category" disabled={!category}>
+        {category ? `Follow the ${category} category` : "Follow category — add a category: line first"}
+      </option>}
     </select>
     {scope.visibility === "selected" && <div className="selection-list">
       {agents.map((item) => <label key={item.agent_id} className="selection-row">
@@ -3009,7 +3106,7 @@ function ConfigMapEditor({ initial, agents, done, cancel }: { initial?: ConfigMa
       <Field label="Description">
         <textarea className="prose" rows={2} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What this configures" />
       </Field>
-      <VisibilityPicker agents={agents} scope={scope} setScope={setScope} />
+      <VisibilityPicker agents={agents} scope={scope} setScope={(next) => setScope(next as Scope)} />
     </Card>
 
     <Card>
@@ -3152,7 +3249,7 @@ function KnowledgeEditor({ initial, articles, agents, done, cancel }: { initial?
           </select>
         </Field>
       </div>
-      <VisibilityPicker agents={agents} scope={scope} setScope={setScope} />
+      <VisibilityPicker agents={agents} scope={scope} setScope={(next) => setScope(next as Scope)} />
     </Card>
 
     <Card>
@@ -3190,12 +3287,12 @@ function KnowledgeEditor({ initial, articles, agents, done, cancel }: { initial?
  * map holds, or what an article covers. These three pages answer that, and hand over to
  * the editor with one button — the same shell, so the way back is where it was.
  */
-function SkillViewer({ item, edit, cancel }: { item: AccountSkillDetail; edit: () => void; cancel: () => void }) {
+function SkillViewer({ item, categories, edit, cancel }: { item: AccountSkillDetail; categories: CategoryScope[]; edit: () => void; cancel: () => void }) {
   return <section className="page">
     <PageHeader
       title={item.name}
       back={{ label: "Resources", onClick: cancel }}
-      meta={<><VisibilityBadge item={item} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>{formatBytes(item.size_bytes)} · updated {formatAgo(item.updated_at)}</span></>}
+      meta={<><SkillVisibilityBadge item={item} categories={categories} /><span className="muted small nowrap" title={exactTime(item.updated_at)}>{formatBytes(item.size_bytes)} · updated {formatAgo(item.updated_at)}</span></>}
       description={<>A reusable <code>SKILL.md</code> held by the account. Agents you share it with import a copy into their own skills directory.</>}
       actions={<button className="btn-primary" onClick={edit}><Icon name="edit" /> Edit skill</button>}
     />
@@ -3422,7 +3519,7 @@ function ConnectorEditor({ initial, agents, done, cancel }: {
       <Field label="Description">
         <textarea className="prose" rows={2} value={description} onChange={(event) => setDescription(event.target.value)} />
       </Field>
-      <VisibilityPicker agents={agents} scope={scope} setScope={setScope} />
+      <VisibilityPicker agents={agents} scope={scope} setScope={(next) => setScope(next as Scope)} />
     </Card>
 
     <Card>
@@ -3524,13 +3621,20 @@ function ArticleViewer({ item, articles, edit, cancel }: { item: Article; articl
 function SkillEditor({ initial, agents, done, cancel }: { initial?: AccountSkillDetail; agents: Agent[]; done: () => void; cancel: () => void }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [content, setContent] = useState(initial?.content ?? "---\nname: new-skill\ndescription: Describe when this skill should be used.\n---\n\n# New skill\n\nAdd the skill instructions here.\n");
-  const [scope, setScope] = useState<Scope>(initial ? { visibility: initial.visibility, agent_ids: initial.agent_ids } : DEFAULT_SCOPE);
+  const [scope, setScope] = useState<SkillScope>(initial ? { visibility: initial.visibility, agent_ids: initial.agent_ids } : DEFAULT_SCOPE);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // Read back out of what is being typed, so adding a `category:` line offers the
+  // option immediately and removing one is caught before it is saved.
+  const category = categoryOf(content);
   async function save() {
     setError(null);
     if (!name.trim()) { setError(new Error("Name is required.")); return; }
     if (!content.trim()) { setError(new Error("A skill needs content.")); return; }
+    if (scope.visibility === "category" && !category) {
+      setError(new Error("This skill follows its category, but its frontmatter declares none — add a `category:` line, or give the skill a visibility of its own."));
+      return;
+    }
     setBusy(true);
     try {
       const body = { name: name.trim(), content, ...scope };
@@ -3555,7 +3659,7 @@ function SkillEditor({ initial, agents, done, cancel }: { initial?: AccountSkill
         <Field label="Skill name" help="Lower-case and hyphenated, like a directory name.">
           <input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="incident-response" />
         </Field>
-        <VisibilityPicker agents={agents} scope={scope} setScope={setScope} />
+        <VisibilityPicker agents={agents} scope={scope} setScope={setScope} category={category} />
       </div>
       <Field label="SKILL.md">
         <textarea className="code-editor" rows={24} value={content} onChange={(event) => setContent(event.target.value)} />
@@ -4096,6 +4200,9 @@ export function Resources() {
   const [maps, setMaps] = useState<ConfigMap[]>([]);
   const [articles, setArticles] = useState<Article[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [categories, setCategories] = useState<SkillCategory[]>([]);
+  const [category, setCategory] = useState("any");
+  const [sharingCategory, setSharingCategory] = useState<SkillCategory | null>(null);
   const [repository, setRepository] = useState<SkillRepository | null>(null);
   const [editingSkill, setEditingSkill] = useState<AccountSkillDetail | "new" | null>(null);
   const [editingMap, setEditingMap] = useState<ConfigMap | "new" | null>(null);
@@ -4117,14 +4224,16 @@ export function Resources() {
     setBusy(true);
     try {
       setError(null);
-      const [skillResult, mapResult, knowledgeResult, agentResult] = await Promise.all([
+      const [skillResult, mapResult, knowledgeResult, agentResult, categoryResult] = await Promise.all([
         api.get<{items: AccountSkill[]}>("/skills"),
         api.get<{items: ConfigMap[]}>("/config-maps"),
         api.get<{items: Article[]}>("/knowledge"),
         api.get<{items: Agent[]}>("/agents"),
+        api.get<{items: SkillCategory[]}>("/skill-categories"),
       ]);
       setSkills(skillResult.items); setMaps(mapResult.items);
       setArticles(knowledgeResult.items); setAgents(agentResult.items);
+      setCategories(categoryResult.items);
     } catch (exception) { setError(exception); }
     finally { setBusy(false); setLoaded(true); }
   }
@@ -4172,7 +4281,7 @@ export function Resources() {
   if (editingArticle) return <KnowledgeEditor initial={editingArticle === "new" ? undefined : editingArticle} articles={articles} agents={agents} done={() => saved(editingArticle === "new" ? "Article created" : "Article updated")} cancel={() => setEditingArticle(null)} />;
   // Reading comes after editing: opening the form from a viewer leaves the viewer behind
   // it, so cancelling a change returns to what was being read rather than to the list.
-  if (viewingSkill) return <SkillViewer item={viewingSkill} edit={() => setEditingSkill(viewingSkill)} cancel={() => setViewingSkill(null)} />;
+  if (viewingSkill) return <SkillViewer item={viewingSkill} categories={categories} edit={() => setEditingSkill(viewingSkill)} cancel={() => setViewingSkill(null)} />;
   if (viewingMap) return <ConfigMapViewer item={viewingMap} edit={() => setEditingMap(viewingMap)} cancel={() => setViewingMap(null)} />;
   if (viewingArticle) return <ArticleViewer item={viewingArticle} articles={articles} edit={() => setEditingArticle(viewingArticle)} cancel={() => setViewingArticle(null)} />;
 
@@ -4180,12 +4289,18 @@ export function Resources() {
   const hit = (...fields: (string | undefined)[]) =>
     !needle || fields.some((field) => (field ?? "").toLowerCase().includes(needle));
   const inScope = (item: Partial<Scope>) => scope === "any" || scopeOf(item).visibility === scope;
-  const shownSkills = skills.filter((item) => hit(item.name) && inScope(item));
+  // A skill is filtered by where it actually reaches, not by the word it stores: asking
+  // for "No agents" should find one that reaches nothing because its category says so.
+  const inSkillScope = (item: AccountSkill) =>
+    scope === "any" || resolveSkillScope(item, categories).visibility === scope;
+  const inCategory = (item: AccountSkill) =>
+    category === "any" || (category === "none" ? !item.category : item.category === category);
+  const shownSkills = skills.filter((item) => hit(item.name, item.category) && inSkillScope(item) && inCategory(item));
   const shownMaps = maps.filter((item) => hit(item.name, item.title, item.description) && inScope(item));
   const shownArticles = articles.filter((item) => hit(item.name, item.description, item.tags.join(" ")) && inScope(item));
   // A filtered tree cannot be drawn as one — a match whose parent was filtered out has
   // nothing to hang from — so a filter flattens the list and says so by indenting nothing.
-  const filtering = Boolean(needle) || scope !== "any";
+  const filtering = Boolean(needle) || scope !== "any" || (section === "skills" && category !== "any");
 
   const sections = [["skills", "Skills", skills.length], ["config", "Config maps", maps.length], ["knowledge", "Knowledge", articles.length]] as const;
   const copy = RESOURCE_COPY[section];
@@ -4197,8 +4312,19 @@ export function Resources() {
     .sort((left, right) => (right?.at ?? 0) - (left?.at ?? 0))[0];
   const newButton = (className: string) => <button className={className} onClick={create}><Icon name="plus" /> {copy.create}</button>;
 
+  const chosenCategory = categories.find((item) => item.name === category);
   const toolbar = <Toolbar className="resource-toolbar">
     <SearchField value={query} onChange={setQuery} placeholder={`Search ${copy.label.toLowerCase()}…`} />
+    {section === "skills" && categories.length > 0 && <FilterSelect label="Category" value={category} onChange={setCategory}>
+      <option value="any">All</option>
+      {categories.map((item) => <option key={item.name} value={item.name}>{item.name} ({item.skills})</option>)}
+      <option value="none">Uncategorised</option>
+    </FilterSelect>}
+    {/* Sharing is offered for the category being looked at, because that is the one
+        somebody means. It changes only the skills that follow it. */}
+    {chosenCategory && <button className="btn-secondary btn-sm" onClick={() => setSharingCategory(chosenCategory)}>
+      <Icon name="agents" /> Share {chosenCategory.name}…
+    </button>}
     <FilterSelect label="Visibility" value={scope} onChange={(next) => setScope(next as "any" | Visibility)}>
       <option value="any">All</option>
       <option value="all">All agents</option>
@@ -4225,6 +4351,13 @@ export function Resources() {
 
     <ErrorNotice error={error} retry={load} title="Unable to load resources." />
 
+    {sharingCategory && <CategoryShare
+      category={sharingCategory}
+      agents={agents}
+      done={(summary) => { setSharingCategory(null); toast(summary); void load(); }}
+      cancel={() => setSharingCategory(null)}
+    />}
+
     <Tabs items={sections} value={section} onChange={(next) => { setSection(next); setQuery(""); }} label="Resource kind" />
 
     <Card className="resource-card">
@@ -4233,16 +4366,19 @@ export function Resources() {
 
       {section === "skills" && (skills.length || !loaded
         ? <div className="table-wrap"><table className="data-table stackable">
-          <thead><tr><th>Name</th><th>Visibility</th><th className="size-column">Size</th><th>Updated</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Category</th><th>Visibility</th><th className="size-column">Size</th><th>Updated</th><th /></tr></thead>
           <tbody>
-            {!loaded ? <SkeletonRows columns={5} /> : shownSkills.map((item) => <tr key={item.skill_id}>
+            {!loaded ? <SkeletonRows columns={6} /> : shownSkills.map((item) => <tr key={item.skill_id}>
               <td><ResourceName name={item.name} onOpen={() => void beginViewSkill(item)} /></td>
-              <td><VisibilityBadge item={item} /></td>
+              <td>{item.category
+                ? <button className="chip" onClick={() => setCategory(item.category)} title={`Show only ${item.category}`}>{item.category}</button>
+                : <span className="muted">—</span>}</td>
+              <td><SkillVisibilityBadge item={item} categories={categories} /></td>
               <td className="muted nowrap size-column" title={exactBytes(item.size_bytes)}>{formatBytes(item.size_bytes)}</td>
               <td className="muted nowrap" title={exactTime(item.updated_at)}>{formatAgo(item.updated_at)}</td>
               <td className="row-actions"><RowActions view={() => void beginViewSkill(item)} edit={() => void beginEditSkill(item)} remove={() => removeSkill(item)} label={item.name} /></td>
             </tr>)}
-            {loaded && !shownSkills.length && <tr><td colSpan={5}><div className="empty">Nothing matches this search.</div></td></tr>}
+            {loaded && !shownSkills.length && <tr><td colSpan={6}><div className="empty">Nothing matches this search.</div></td></tr>}
           </tbody>
         </table></div>
         : <EmptyState icon={copy.icon} title={copy.emptyTitle} blurb={copy.emptyBlurb} action={newButton("btn-primary btn-sm")} />)}

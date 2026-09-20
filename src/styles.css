@@ -467,6 +467,8 @@ textarea.prose { font-family: var(--sans); font-size: var(--text-base); }
 }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.chip { height: auto; font-weight: 500; }
+/* A chip that filters by what it names. */
+button.chip:hover { border-color: var(--accent); color: var(--text); }
 .chip-remove {
   height: auto; padding: 0 0 0 2px; border: 0; background: none;
   color: var(--muted); font-size: 10px;

@@ -19,19 +19,42 @@ export type Frontmatter = { fields: [string, string][]; body: string };
 /**
  * Split a skill's frontmatter from what it says.
  *
- * Deliberately shallow — enough for `name:`, `description:` and `id:`, which is what a
- * skill carries. Anything nested stays in the raw view, which is one button away and is
- * the file exactly as it is stored.
+ * Deliberately shallow — `name:`, `description:` and `id:`, plus one level inside a
+ * `metadata:` mapping, which is where a skill files what it records about itself. The
+ * nested entries are listed as themselves and the empty parent is dropped, because a
+ * row reading "metadata —" tells nobody anything while hiding the two lines that do.
+ * Anything deeper stays in the raw view, one button away, exactly as it is stored.
  */
 export function splitFrontmatter(content: string): Frontmatter {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
   if (!match) return { fields: [], body: content };
   const fields: [string, string][] = [];
+  const unquote = (value: string) => value.replace(/^["']|["']$/g, "");
+  let nesting = false;
   for (const line of match[1].split(/\r?\n/)) {
+    const nested = /^\s+([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (nesting && nested) {
+      fields.push([nested[1], unquote(nested[2])]);
+      continue;
+    }
     const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (pair) fields.push([pair[1], pair[2].replace(/^["']|["']$/g, "")]);
+    if (!pair) continue;
+    nesting = !pair[2].trim();
+    // A key with nothing after it opens a mapping; it is a heading, not a value.
+    if (!nesting) fields.push([pair[1], unquote(pair[2])]);
   }
   return { fields, body: content.slice(match[0].length) };
+}
+
+/**
+ * The category a skill declares, or "" for one that declares none.
+ *
+ * The file is the only place a category lives, so the editor reads it back out of what
+ * is being typed rather than keeping a field beside it that could disagree.
+ */
+export function categoryOf(content: string): string {
+  const found = splitFrontmatter(content).fields.find(([key]) => key === "category");
+  return (found?.[1] ?? "").trim().slice(0, 120);
 }
 
 /** A label and a value, in the read-only lists below. */

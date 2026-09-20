@@ -7,7 +7,7 @@ import { ReactNode } from "react";
  * live here instead. Every path is stroked or filled with `currentColor`, which is what
  * lets one icon read as accent, success, or muted purely from the class around it.
  */
-const PATHS: Record<string, ReactNode> = {
+const PATHS = {
   clock: <>
     <circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.4" />
     <path d="M8 4.6V8.2l2.5 1.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -146,7 +146,7 @@ const PATHS: Record<string, ReactNode> = {
     <circle cx="8" cy="8" r="1.25" fill="currentColor" />
     <circle cx="12.6" cy="8" r="1.25" fill="currentColor" />
   </>,
-};
+} satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof PATHS;
 

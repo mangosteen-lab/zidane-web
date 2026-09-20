@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitFrontmatter } from "./resourceView";
+import { categoryOf, splitFrontmatter } from "./resourceView";
 
 describe("splitFrontmatter", () => {
   it("separates a skill's declared fields from what it says", () => {
@@ -29,5 +29,50 @@ describe("splitFrontmatter", () => {
   it("drops the quotes a value may be written with, and keeps colons inside it", () => {
     const { fields } = splitFrontmatter('---\nname: "pr-fill"\ndescription: Use it: always\n---\nbody\n');
     expect(fields).toEqual([["name", "pr-fill"], ["description", "Use it: always"]]);
+  });
+});
+
+describe("a skill's metadata block", () => {
+  // The shape a real SKILL.md uses: what the skill records about itself is filed one
+  // level down, under `metadata:`.
+  const SKILL = `---
+name: mstr-latest-ga-release
+description: Get the latest MSTR GA release branch.
+
+metadata:
+  category: mstr
+  connectors: github,mstr-dev-service
+---
+
+# Latest GA release
+`;
+
+  it("lists what is nested under metadata, and not the empty parent", () => {
+    const { fields, body } = splitFrontmatter(SKILL);
+    expect(fields).toEqual([
+      ["name", "mstr-latest-ga-release"],
+      ["description", "Get the latest MSTR GA release branch."],
+      // A row reading "metadata —" says nothing while hiding the two that do.
+      ["category", "mstr"],
+      ["connectors", "github,mstr-dev-service"],
+    ]);
+    expect(body).toBe("\n# Latest GA release\n");
+  });
+
+  it("reads the category from where a skill actually files it", () => {
+    expect(categoryOf(SKILL)).toBe("mstr");
+    // Written by hand at the top level, it still counts — being strict there would
+    // only produce a skill that silently has no category.
+    expect(categoryOf("---\nname: x\ncategory: ops\n---\nbody\n")).toBe("ops");
+    expect(categoryOf("---\nname: x\n---\nbody\n")).toBe("");
+    expect(categoryOf("# no frontmatter\n")).toBe("");
+  });
+
+  it("does not mistake a scalar for a mapping, or content for metadata", () => {
+    // `metadata: none` is a value, so nothing below it is nested under it.
+    expect(categoryOf("---\nmetadata: none\ncategory: ops\n---\nbody\n")).toBe("ops");
+    // An indented line that is not inside a mapping is not a field of its own.
+    const { fields } = splitFrontmatter("---\nname: x\n  category: sneaky\n---\nbody\n");
+    expect(fields).toEqual([["name", "x"]]);
   });
 });
