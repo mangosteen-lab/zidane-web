@@ -13,12 +13,12 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { plural } from "../lib/format";
 import {
   type AgentConnector,
   type ConnectorTemplate,
   type TemplateInput,
-  describeCheck,
-  describeExpiry,
+  connectorState,
   groupTemplates,
   iconFor,
   initialValues,
@@ -32,7 +32,7 @@ import { IconButton } from "./controls";
 import { Icon } from "./icons";
 import { ServiceMark, hasServiceMark } from "./serviceMarks";
 import { useToast } from "./toast";
-import { Card, EmptyState, ErrorNotice, Field, Modal, Outcome, PageHeader, SectionHeader, SkeletonRows, Spinner } from "./ui";
+import { Card, EmptyState, ErrorNotice, Field, Modal, PageHeader, SectionHeader, SkeletonList, Spinner, StatusText } from "./ui";
 
 type PickableAgent = { agent_id: string; name: string; online?: boolean };
 
@@ -429,21 +429,25 @@ export function AgentConnectors({ agent, available, syncNote }: {
   return <Card>
     <SectionHeader
       title="Connectors"
-      description={<>What this agent can reach, and whether each credential still works. {syncNote}</>}
+      description={<>External services and credentials available to this agent. {syncNote}</>}
       actions={<>
         <button
-          className="btn-secondary btn-sm"
+          className="btn-primary btn-sm"
           onClick={() => void sync()}
           disabled={syncing || Boolean(checking)}
           title={SYNC_HELP}
         >{syncing ? <Spinner /> : <Icon name="download" />} Sync from account</button>
-        <button className="btn-secondary btn-sm" onClick={() => void load()} disabled={syncing}>
-          <Icon name="refresh" /> Refresh
-        </button>
+        <IconButton
+          icon="refresh"
+          label="Refresh"
+          title="Re-read what this agent already holds, without asking the account for anything"
+          onClick={() => void load()}
+          disabled={syncing}
+        />
       </>}
     />
     <ErrorNotice error={error} retry={load} title="Unable to read this agent's connectors." />
-    {!loaded ? <SkeletonRows columns={4} />
+    {!loaded ? <SkeletonList rows={3} />
       : items.length === 0
         ? <EmptyState
           icon="key"
@@ -451,46 +455,83 @@ export function AgentConnectors({ agent, available, syncNote }: {
           blurb="Add one to the account and make it visible to this agent; it arrives on the next sync."
           compact
         />
-        : <div className="table-wrap"><table className="data-table stackable">
-          <thead><tr><th>Connector</th><th>Credential</th><th>Health check</th><th>Expiry</th><th /></tr></thead>
-          <tbody>
-            {items.map((item) => {
-              const check = describeCheck(item.status);
-              const expiry = describeExpiry(item.expiry);
-              return <tr key={item.connector_id}>
-                <td><div className="connector-row-name">
-                  {hasServiceMark(item.name) && <span className={`connector-row-mark mark-${item.name}`} aria-hidden="true">
-                    <ServiceMark template={item.name} />
-                  </span>}
-                  <span>
-                    <b>{item.title || item.name}</b>
-                    {item.description && <small className="muted ellipsis">{item.description}</small>}
-                  </span>
-                </div></td>
-                <td>{item.secret_values.length
-                  ? <div className="chip-list">{item.secret_values.map((value) => <span
-                    className="chip"
-                    key={value.key}
-                    title={value.resolved ? "A value is set on this agent" : "Declared, but nothing resolves it here"}
-                  ><Icon name={value.resolved ? "lock" : "minus"} />{value.key}</span>)}</div>
-                  : <span className="muted">None</span>}</td>
-                <td>
-                  <Outcome state={check.tone}>{check.label}</Outcome>
-                  {/* Already redacted on the agent — see `redact` in connectors.mjs. */}
-                  {item.status.detail && <div className="muted small connector-detail">{item.status.detail}</div>}
-                </td>
-                <td>{expiry ? <Outcome state={expiry.tone}>{expiry.label}</Outcome> : <span className="muted">—</span>}</td>
-                <td className="row-actions">
-                  <button
-                    className="btn-secondary btn-sm"
-                    onClick={() => void verify(item.connector_id)}
-                    disabled={Boolean(checking) || !item.verify}
-                    title={item.verify ? "Ask the agent to check this credential now" : "This connector declares no health check"}
-                  >{checking === item.connector_id ? <Spinner /> : "Check now"}</button>
-                </td>
-              </tr>;
-            })}
-          </tbody>
-        </table></div>}
+        : <>
+          <ConnectorSummary items={items} />
+          <ul className="connector-list">
+            {items.map((item) => <ConnectorRow
+              key={item.connector_id}
+              item={item}
+              checking={checking === item.connector_id}
+              disabled={Boolean(checking)}
+              onCheck={() => void verify(item.connector_id)}
+            />)}
+          </ul>
+        </>}
   </Card>;
+}
+
+/** What the list adds up to, so a long one does not have to be counted by eye. */
+function ConnectorSummary({ items }: { items: AgentConnector[] }) {
+  const states = items.map((item) => connectorState(item));
+  const ready = states.filter((state) => state.tone === "ok").length;
+  const trouble = states.filter((state) => state.tone === "danger" || state.tone === "warn").length;
+  return <p className="connector-summary">
+    <span>{plural(items.length, "connector")}</span>
+    {ready > 0 && <><span aria-hidden="true">·</span><span className="tone-ok">{ready} ready</span></>}
+    {trouble > 0 && <><span aria-hidden="true">·</span><span className="tone-warn">{trouble} needing attention</span></>}
+  </p>;
+}
+
+/**
+ * One connector, as a row rather than a table cell.
+ *
+ * The table it replaced put the check, the expiry and the action in columns past the
+ * right edge, so the three things a person opens this page to see were the three behind
+ * a horizontal scrollbar. A grid wraps instead: nothing here is wide enough to need
+ * scrolling sideways, and below 720px the columns stack.
+ */
+function ConnectorRow({ item, checking, disabled, onCheck }: {
+  item: AgentConnector; checking: boolean; disabled: boolean; onCheck: () => void;
+}) {
+  const state = connectorState(item);
+  const shown = item.secret_values.slice(0, 2);
+  const rest = item.secret_values.slice(2);
+  return <li className="connector-row">
+    <div className="connector-row-main">
+      {hasServiceMark(item.name) && <span className={`connector-row-mark mark-${item.name}`} aria-hidden="true">
+        <ServiceMark template={item.name} />
+      </span>}
+      <span className="connector-row-text">
+        <b>{item.title || item.name}</b>
+        {item.description && <small className="muted ellipsis" title={item.description}>{item.description}</small>}
+      </span>
+    </div>
+
+    <div className="connector-row-creds">
+      {item.secret_values.length
+        ? <>
+          {shown.map((value) => <span
+            className="chip ellipsis"
+            key={value.key}
+            title={`${value.key} — ${value.resolved ? "a value is set on this agent" : "declared, but nothing resolves it here"}`}
+          ><Icon name={value.resolved ? "lock" : "minus"} />{value.key}</span>)}
+          {rest.length > 0 && <span className="chip" title={rest.map((value) => value.key).join(", ")}>+{rest.length}</span>}
+        </>
+        : <span className="muted small">No credentials</span>}
+    </div>
+
+    {/* The detail is already redacted on the agent — see `redact` in connectors.mjs. */}
+    <div className="connector-row-state">
+      <StatusText tone={state.tone} label={state.label} title={state.detail} />
+    </div>
+
+    <div className="connector-row-action">
+      <button
+        className="btn-secondary btn-sm"
+        onClick={onCheck}
+        disabled={disabled || !item.verify}
+        title={item.verify ? "Ask the agent to check this credential now" : "This connector declares no health check"}
+      >{checking ? <Spinner /> : "Check"}</button>
+    </div>
+  </li>;
 }

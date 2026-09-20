@@ -564,8 +564,11 @@ describe("AgentConnectors", () => {
     });
     await act(async () => { await Promise.resolve(); });
   };
+  // Visible text or the accessible name: Refresh is an icon button, so its label is the
+  // only thing naming it, and a lookup that only read text would silently find nothing.
   const button = (label: string) =>
-    [...host.querySelectorAll("button")].find((node) => node.textContent?.trim().startsWith(label));
+    [...host.querySelectorAll("button")].find((node) =>
+      node.textContent?.trim().startsWith(label) || node.getAttribute("aria-label") === label);
   const click = async (node?: Element) => {
     await act(async () => { (node as HTMLElement).click(); });
     await act(async () => { await Promise.resolve(); });
@@ -590,6 +593,40 @@ describe("AgentConnectors", () => {
     await click(button("Sync from account"));
     expect(api.post).toHaveBeenCalledWith("/agents/jeff/account-sync");
     expect(api.get).toHaveBeenCalledWith("/agents/jeff/connectors");
+  });
+
+  it("puts the status and the action in the row, not past the edge of a scroller", async () => {
+    await mount();
+    // The table this replaced hid the health check, the expiry and the button in columns
+    // past the right edge — the three things this page is opened to read.
+    expect(host.querySelector(".table-wrap")).toBeNull();
+    expect(host.querySelector(".connector-list")).not.toBeNull();
+    expect(host.textContent).toContain("Ready");
+    expect(button("Check")).toBeTruthy();
+  });
+
+  it("counts the list so a long one need not be counted by eye", async () => {
+    await mount();
+    expect(host.querySelector(".connector-summary")?.textContent).toContain("1 connector");
+  });
+
+  it("shortens a long credential list rather than widening the row", async () => {
+    vi.mocked(api.get).mockImplementation(async () => ({
+      items: [{
+        ...AGENT_CONNECTOR,
+        secret_values: [
+          { key: "GH_TOKEN", resolved: true },
+          { key: "GH_SSH_KEY", resolved: true },
+          { key: "GH_SSH_KNOWN_HOSTS", resolved: false },
+        ],
+      }],
+    }));
+    await mount();
+    const chips = [...host.querySelectorAll(".connector-row-creds .chip")];
+    expect(chips).toHaveLength(3);
+    // The overflow chip names what it stands for, so nothing is hidden outright.
+    expect(chips[2].textContent).toBe("+1");
+    expect(chips[2].getAttribute("title")).toContain("GH_SSH_KNOWN_HOSTS");
   });
 
   it("asks an agent too old for connectors to upgrade, rather than failing every read", async () => {

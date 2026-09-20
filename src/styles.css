@@ -789,6 +789,51 @@ table { width: 100%; border-collapse: collapse; }
    row it becomes, so the same thing is recognisable in all three places. */
 .connector-heading { display: inline-flex; align-items: center; gap: var(--s2); }
 .connector-heading-mark svg { width: 20px; height: 20px; display: block; }
+/*
+ * The agent's connector list.
+ *
+ * A grid rather than a table. The table put the health check, the expiry and the action
+ * in columns past the right edge of the card — the three things somebody opens this page
+ * to read were the three behind a horizontal scrollbar. Nothing here has a fixed width,
+ * every text cell can ellipsis, and below 720px the columns stack instead of scrolling.
+ */
+.connector-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
+.connector-row {
+  display: grid; align-items: center; gap: var(--s2) var(--s4);
+  grid-template-columns: minmax(200px, 1fr) minmax(140px, 0.6fr) minmax(88px, auto) auto;
+  padding: 10px var(--s3); min-width: 0;
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  transition: background-color var(--fast), border-color var(--fast);
+}
+.connector-row:hover { background: var(--surface-2); border-color: var(--border); }
+.connector-row-main { display: flex; align-items: flex-start; gap: var(--s3); min-width: 0; }
+.connector-row-text { display: grid; gap: 1px; min-width: 0; }
+.connector-row-text b { font-size: var(--text-md); }
+.connector-row-text small { font-size: var(--text-sm); }
+.connector-row-creds { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+/* A long value name shortens rather than widening the row; the whole name is in the
+   title, which is where it was already going to be read from. */
+.connector-row-creds .chip { max-width: 100%; }
+.connector-row-state { min-width: 0; }
+.connector-row-action { justify-self: end; }
+
+@media (max-width: 720px) {
+  .connector-row {
+    grid-template-columns: 1fr auto; align-items: start;
+    padding: var(--s3); border-color: var(--border);
+  }
+  .connector-row-state { grid-row: 1; grid-column: 2; justify-self: end; }
+  .connector-row-creds { grid-column: 1 / -1; }
+  .connector-row-action { grid-column: 1 / -1; justify-self: start; }
+}
+
+.connector-summary {
+  display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0 0 var(--s2);
+  padding: 0 var(--s3); color: var(--muted); font-size: var(--text-sm);
+}
+.connector-summary .tone-ok { color: var(--ok); }
+.connector-summary .tone-warn { color: var(--warn); }
+
 .connector-row-name { display: flex; align-items: flex-start; gap: var(--s3); min-width: 0; }
 .connector-row-mark { flex: none; margin-top: 2px; }
 .connector-row-mark svg { width: 16px; height: 16px; display: block; }

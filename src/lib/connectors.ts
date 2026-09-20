@@ -8,6 +8,10 @@
 
 import type { Scope } from "./scope";
 
+/** The subset of the UI's tones a connector can be in. Named here so this module
+    stays below the component layer rather than importing back up into it. */
+export type ConnectorTone = "ok" | "warn" | "danger" | "neutral";
+
 export type VerifyKind = "http" | "shell";
 export type CheckState = "pass" | "fail" | "unconfigured";
 export type ExpiryState = "ok" | "warn" | "expired" | "unknown";
@@ -116,6 +120,42 @@ export function describeExpiry(expiry: AgentConnector["expiry"] | undefined): {
     return { tone: "bad", label: days <= 0 ? "Expires today" : `Expires in ${days}d` };
   }
   return { tone: "ok", label: "In date" };
+}
+
+/**
+ * One sentence about a connector, from the two facts that decide it.
+ *
+ * The list used to show the check and the expiry in separate columns and leave the
+ * reader to combine them, which is how a connector whose token expires on Friday read
+ * as "Working". The check is the stronger signal — it is a thing that happened, not a
+ * date somebody typed — so it wins, and the expiry only speaks when the check has
+ * nothing to say against it.
+ */
+export function connectorState(item: Pick<AgentConnector, "status" | "expiry" | "verify" | "secret_values">): {
+  tone: ConnectorTone; label: string; detail: string;
+} {
+  const expiry = describeExpiry(item.expiry);
+  if (item.status?.state === "fail") {
+    return { tone: "danger", label: "Not working", detail: item.status.detail || "The last health check failed." };
+  }
+  if (item.status?.state === "pass") {
+    return expiry?.tone === "bad"
+      ? { tone: "warn", label: expiry.label, detail: "The credential works, but it is about to stop." }
+      : { tone: "ok", label: "Ready", detail: item.status.detail || "The last health check passed." };
+  }
+  // Nothing has been checked. Whether that is a gap or simply a connector with no probe
+  // is the difference between something to fix and something that is fine as it is.
+  const missing = (item.secret_values ?? []).filter((value) => !value.resolved).map((value) => value.key);
+  if (missing.length) {
+    return {
+      tone: "warn",
+      label: "Not configured",
+      detail: `Nothing on this agent supplies ${missing.join(", ")}.`,
+    };
+  }
+  return item.verify
+    ? { tone: "neutral", label: "Not checked", detail: "It has not been checked on this agent yet." }
+    : { tone: "neutral", label: "No check", detail: "This connector declares no health check." };
 }
 
 /** The value names a connector owns — one namespace, so one owner each. */

@@ -1,18 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  type ConnectorTemplate,
-  type TemplateInput,
-  OTHER,
-  groupTemplates,
-  iconFor,
-  describeCheck,
-  describeExpiry,
-  initialValues,
-  inputLabel,
-  malformedInput,
-  missingInputs,
-  valueNames,
-} from "./connectors";
+import { OTHER, connectorState, describeCheck, describeExpiry, groupTemplates, iconFor, initialValues, inputLabel, malformedInput, missingInputs, type ConnectorTemplate, type TemplateInput, valueNames } from "./connectors";
 
 const JIRA: TemplateInput[] = [
   { key: "JIRA_SITE", label: "Site URL", required: true, pattern: "https://[A-Za-z0-9.-]+" },
@@ -156,5 +143,47 @@ describe("grouping the catalog for the picker", () => {
     // Unknown slug, known category: filed by category rather than falling all the way through.
     expect(iconFor({ template: "gitlab", category: "Development" } as never)).toBe("git");
     expect(iconFor({ template: "who", category: "Nothing" } as never)).toBe("key");
+  });
+});
+
+describe("what a connector's state reads as", () => {
+  const base = {
+    status: { state: "pass" as const, detail: "", status_code: null, checked_at: null, changed: false },
+    expiry: { state: "ok" as const, days_left: 90, at: "2026-12-01" },
+    verify: { kind: "http" as const },
+    secret_values: [{ key: "TOKEN", resolved: true }],
+  };
+
+  it("is ready when the check passed and nothing is about to expire", () => {
+    expect(connectorState(base)).toMatchObject({ tone: "ok", label: "Ready" });
+  });
+
+  it("lets a failed check outrank everything else", () => {
+    expect(connectorState({ ...base, status: { ...base.status, state: "fail", detail: "401" } }))
+      .toMatchObject({ tone: "danger", label: "Not working", detail: "401" });
+  });
+
+  it("warns about an expiry the check cannot know about yet", () => {
+    // The probe passes today and the token dies on Friday. Shown as two columns this
+    // read as "Working", which is how a scheduled task fails over a weekend.
+    expect(connectorState({ ...base, expiry: { state: "warn", days_left: 4, at: "2026-09-24" } }))
+      .toMatchObject({ tone: "warn", label: "Expires in 4d" });
+  });
+
+  it("names the value nothing supplies, rather than saying only that it is unset", () => {
+    const state = connectorState({
+      ...base,
+      status: { ...base.status, state: "unconfigured" },
+      secret_values: [{ key: "JIRA_API_TOKEN", resolved: false }],
+    });
+    expect(state).toMatchObject({ tone: "warn", label: "Not configured" });
+    expect(state.detail).toContain("JIRA_API_TOKEN");
+  });
+
+  it("separates a connector nobody checked from one with nothing to check", () => {
+    const unchecked = { ...base, status: { ...base.status, state: "unconfigured" as const } };
+    expect(connectorState(unchecked)).toMatchObject({ label: "Not checked" });
+    // No probe declared is a normal, finished state — not a gap to chase.
+    expect(connectorState({ ...unchecked, verify: null })).toMatchObject({ label: "No check" });
   });
 });
