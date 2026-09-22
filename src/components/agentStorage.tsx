@@ -11,7 +11,12 @@ import {
 import { exactTime, formatAgo, formatBytes, exactBytes } from "../lib/format";
 
 type AgentTarget = { agent_id: string; name: string; online: boolean; capabilities?: Record<string, unknown> };
-type Source = { scope: "agent" | "account" | "legacy" | "manual"; id?: string };
+type Source = {
+  scope: "agent" | "account" | "legacy" | "manual";
+  id?: string;
+  /** What the last sync made of an imported copy. Absent on everything else. */
+  state?: "synced" | "modified" | "conflict";
+};
 type AgentSkill = { skill_id: string; name: string; size_bytes: number; source: Source; created_at: number; updated_at: number };
 type AgentSkillDetail = Omit<AgentSkill, "size_bytes"> & { content: string };
 type AgentSecretValue = { key: string; resolved: boolean };
@@ -27,10 +32,19 @@ type Entry = { key: string; value: string };
 
 /** Where a skill on the agent came from, in the words the sync uses. */
 function SourceBadge({ source }: { source: Source }) {
+  // An imported copy says more than where it came from: a sync is two-way now, so it
+  // can be waiting to go up, or held because both sides moved. Those are the states
+  // somebody has to act on, so they are what the badge shows.
+  if (source.scope === "account" && source.state === "conflict") {
+    return <Badge tone="danger" title="Edited here and changed in the account too. Neither version was discarded — publish to make this one the account’s, or delete the local copy to take the account’s.">Conflict</Badge>;
+  }
+  if (source.scope === "account" && source.state === "modified") {
+    return <Badge tone="warn" title="Edited here since the last sync. The next sync hands the edit back to the account skill it came from.">Edited here</Badge>;
+  }
   const label = source.scope === "account" ? "Imported"
     : source.scope === "legacy" ? "Migrated"
     : source.scope === "manual" ? "On disk" : "Agent";
-  const title = source.scope === "account" ? "Imported from an account skill, and refreshed by a sync"
+  const title = source.scope === "account" ? "Imported from an account skill, and kept in step by a sync in both directions"
     : source.scope === "legacy" ? "Carried over from an older layout"
     : source.scope === "manual" ? "Placed in the skills directory by hand" : "Written on the agent itself";
   return <Badge tone={source.scope === "account" ? "info" : "neutral"} title={title}>{label}</Badge>;
