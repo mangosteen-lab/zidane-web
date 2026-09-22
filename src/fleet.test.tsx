@@ -49,6 +49,30 @@ describe("Fleet", () => {
   const syncButtons = () =>
     [...host.querySelectorAll("button")].filter((node) => node.getAttribute("aria-label")?.startsWith("Sync account resources"));
 
+  it("says which agents are connected but have no model to answer with", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") {
+        return { items: [
+          // Reported a heartbeat with nothing selected: online and unable to answer,
+          // which is the loudest thing about a new agent that ignores you.
+          agent("blank", { telemetry: { llm: null } }),
+          agent("ready", { telemetry: { llm: { provider: "anthropic", model: "claude-opus-4" } } }),
+          // No heartbeat yet, so nothing is claimed either way — a badge that cleared
+          // itself a second after registering would be worse than none.
+          agent("quiet", { telemetry: {} }),
+          agent("gone", { online: false, telemetry: { llm: null } }),
+        ] };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    await mount();
+    const badges = [...host.querySelectorAll(".status-badge")].map((node) => node.textContent);
+    expect(badges).toEqual(["No model", "Online", "Online", "Offline"]);
+    const warning = [...host.querySelectorAll(".status-badge")].find((node) => node.textContent === "No model")!;
+    expect(warning.className).toContain("tone-warn");
+    expect(warning.getAttribute("title")).toContain("Models page");
+  });
+
   it("offers a sync on every row, and reports what moved", async () => {
     vi.mocked(api.post).mockResolvedValue({
       skills: { created: 1, updated: 2, removed: 0 },

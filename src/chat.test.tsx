@@ -208,6 +208,39 @@ describe("Chat", () => {
     expect([...host.querySelectorAll("button")].some((node) => node.getAttribute("aria-label") === "All conversations")).toBe(true);
   });
 
+  it("draws a reply the provider refused as an event, not as something the agent said", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/rooms") return { items: [{ room_id: "r1", name: "all agents", is_default: true }] };
+      if (path === "/agents") return { items: [AGENT, SECOND_AGENT] };
+      if (path === "/chat/activity") return { rooms: [], agents: [] };
+      if (path === "/agents/a1/messages") return { items: [OPENING], pending: [] };
+      if (path === "/agents/a1/skills") return { items: [] };
+      if (path === "/agents/a1/follow-ups") return { items: [] };
+      if (path.startsWith("/agents/a1/events")) return { items: [] };
+      if (path === "/threads/t1/messages") {
+        return { thread: TOPIC, parent: OPENING, pending: [], items: [{
+          message_id: "m9", author_type: "agent", author_id: "a1", created: 1_760_000_300,
+          kind: "prompt_failed", outcome: "error", subject: "rate_limit", duration: "",
+          text: "The model provider is rate-limiting this agent.\n\nWaiting and asking again usually works.\n\n429 Too Many Requests",
+        }] };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    await mount({ open: { agentId: "a1", threadId: "t1" } });
+    const event = host.querySelector(".task-event")!;
+    // The card names the limit rather than making a reader parse a status line, and it
+    // is marked failed — this is the thing you scan a quiet conversation for.
+    expect(event.className).toContain("bad");
+    expect(event.textContent).toContain("Rate limited by the model provider");
+    expect(event.textContent).toContain("429 Too Many Requests");
+    // Nobody said it, so the provider's words sit inside the card rather than loose in
+    // the transcript as a turn the agent took.
+    expect(event.querySelector(".chat-text")?.textContent).toContain("429 Too Many Requests");
+    expect([...host.querySelectorAll(".chat-text")].filter(
+      (node) => node.textContent?.includes("429") && !node.closest(".task-event"),
+    )).toEqual([]);
+  });
+
   it("says which agent is working, in the list and in the conversation", async () => {
     working = true;
     wide = true;

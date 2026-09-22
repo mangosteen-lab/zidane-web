@@ -126,9 +126,33 @@ type AgentKey = { key_id: string; name: string; prefix: string; created_at: numb
  * The word is always drawn beside the colour: `Working…` is what carries the state to
  * a screen reader and to anyone who does not see teal as teal.
  */
-function presenceOf(agent: { online: boolean; working?: boolean }): { tone: Tone; label: string; pulse?: boolean } {
+type Presenting = { online: boolean; working?: boolean; telemetry?: Record<string, any> };
+
+/**
+ * Whether the agent has told us which model it runs under.
+ *
+ * Only the agent knows — the profile is agent-owned — so it says so in every heartbeat,
+ * `null` when nothing is selected. An agent that has not sent one yet is *unknown*, not
+ * unconfigured: `llm` is always present in a heartbeat, so its absence means no
+ * heartbeat has landed, and accusing a freshly registered agent of having no model
+ * would be a badge that clears itself a second later.
+ */
+function hasModel(agent: Presenting): boolean {
+  const telemetry = agent.telemetry;
+  if (!telemetry || !("llm" in telemetry)) return true;
+  return Boolean(telemetry.llm?.provider);
+}
+
+function presenceOf(agent: Presenting): { tone: Tone; label: string; pulse?: boolean; title?: string } {
   if (agent.working) return { tone: "accent", label: "Working…", pulse: true };
-  return agent.online ? { tone: "ok", label: "Online" } : { tone: "neutral", label: "Offline" };
+  if (!agent.online) return { tone: "neutral", label: "Offline" };
+  // Online and unusable is its own state, and the loudest thing about a new agent that
+  // does nothing when you talk to it. It belongs here rather than only on the agent
+  // page: the rail and the chat header are where somebody is about to ask it something.
+  if (!hasModel(agent)) {
+    return { tone: "warn", label: "No model", title: "This agent is connected but has no model selected. Choose a provider and model on its Models page — until then it cannot answer." };
+  }
+  return { tone: "ok", label: "Online" };
 }
 
 /**
@@ -136,12 +160,13 @@ function presenceOf(agent: { online: boolean; working?: boolean }): { tone: Tone
  * and the fleet table all render this, so a state cannot come to mean two things in two
  * places — and making working louder was one edit rather than five.
  */
-function Presence({ agent }: { agent: { online: boolean; working?: boolean } }) {
+function Presence({ agent }: { agent: Presenting }) {
   const state = presenceOf(agent);
   return <StatusBadge
     tone={state.tone}
     label={state.label}
     pulse={state.pulse}
+    title={state.title}
     className={agent.working ? "status-working" : undefined}
   />;
 }
@@ -238,7 +263,7 @@ function MessageBody({ message, mentions, mentionProps }: {
   /** What makes an `@agent` in the text open the card its name opens anywhere else. */
   mentionProps?: (name: string) => Record<string, unknown> | undefined;
 }) {
-  if (message.kind === "task_report") return <TaskEvent message={message} mentions={mentions} mentionProps={mentionProps} />;
+  if (message.kind) return <MessageEvent message={message} mentions={mentions} mentionProps={mentionProps} />;
   // A command is stored as it was typed and resolved on the agent, so it is still here
   // to be shown — as the instruction it is, rather than as stray text.
   const command = message.author_type === "user" ? splitCommand(message.text) : null;
@@ -257,22 +282,45 @@ function MessageBody({ message, mentions, mentionProps }: {
   </div>;
 }
 
-/** A scheduled run's report: its outcome in the edge, its own report inside. */
-function TaskEvent({ message, mentions, mentionProps }: {
+/** The title an event card wears, per kind. The first line of the text is the fallback. */
+function eventTitle(message: Message): string {
+  const failed = message.outcome === "error";
+  if (message.kind === "task_report") return `Scheduled task ${failed ? "failed" : "completed"}`;
+  if (message.kind === "connector_status") return failed ? "Connector stopped working" : "Connector is working again";
+  if (message.kind === "prompt_failed") {
+    // The subject is the agent's own word for what stopped it, so the card can say
+    // whether waiting is the answer without the reader parsing a provider's error.
+    if (message.subject === "rate_limit") return "Rate limited by the model provider";
+    if (message.subject === "quota") return "Out of model quota";
+    if (message.subject === "overloaded") return "Model provider overloaded";
+    if (message.subject === "auth") return "Model provider rejected the credential";
+    if (message.subject === "no_model") return "No model configured";
+    return "The agent could not reply";
+  }
+  return message.text.split("\n")[0];
+}
+
+/**
+ * A message nobody wrote: a scheduled run's report, a connector changing state, a reply
+ * that failed. Drawn as an event rather than as speech, because in a long history the
+ * thing you are looking for is usually the one that went wrong — and because reading a
+ * rate limit as though the agent said it out loud gets the speaker wrong.
+ */
+function MessageEvent({ message, mentions, mentionProps }: {
   message: Message; mentions: string[];
   mentionProps?: (name: string) => Record<string, unknown> | undefined;
 }) {
   const failed = message.outcome === "error";
-  // The headline is the first line the server wrote; the report is everything after it.
+  // The headline is the first line the server wrote; the body is everything after it.
   const [headline, ...rest] = message.text.split("\n");
   const report = rest.join("\n").trim();
   return <div className={`task-event ${failed ? "bad" : "ok"}`}>
     <div className="task-event-head">
       <Icon name={failed ? "cross" : "check"} className="task-event-icon" />
-      <b>Scheduled task {failed ? "failed" : "completed"}</b>
+      <b>{eventTitle(message)}</b>
       {message.duration && <span className="muted small">Completed in {message.duration}</span>}
     </div>
-    {message.subject && <div className="task-event-subject">{message.subject}</div>}
+    {message.kind === "task_report" && message.subject && <div className="task-event-subject">{message.subject}</div>}
     <div className="chat-text">{report
       ? <Markdown text={report} mentions={mentions} mentionProps={mentionProps} />
       : <span className="muted small">{headline}</span>}</div>
