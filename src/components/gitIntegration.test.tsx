@@ -139,6 +139,9 @@ describe("Git integration", () => {
     // Creating a repository and committing to one are different permissions, so the
     // help has to say so rather than pointing at the Contents-only token settings.
     expect(dialog.textContent).toContain("Administration");
+    // The one people get wrong: the permission is right but the token is scoped to
+    // repositories that already exist, so it cannot cover a new one.
+    expect(dialog.textContent).toContain("All repositories");
 
     const type = async (selector: string, value: string) => {
       const field = dialog.querySelector<HTMLInputElement>(selector)!;
