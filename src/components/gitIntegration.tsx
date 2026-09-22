@@ -133,7 +133,7 @@ function CreateFromTemplate({ onCreated, onClose }: {
       <Field
         label="GitHub token"
         wide
-        help={<>Creating a repository needs more than committing to one. A fine-grained token needs <b>Administration</b> and <b>Contents</b> both Read and write, and its repository access must be <b>All repositories</b> — one limited to selected repositories cannot cover a repository that does not exist yet. A classic token needs the <code>repo</code> scope. <a href="https://github.com/settings/tokens" target="_blank" rel="noreferrer">Open token settings</a>.</>}
+        help={<>Creating a repository needs more than committing to one. A <b>fine-grained</b> token needs <b>Administration</b> and <b>Contents</b> both Read and write, with repository access set to <b>All repositories</b> — one limited to selected repositories cannot cover a repository that does not exist yet. A <b>classic</b> token needs the <code>repo</code> scope. <a href="https://github.com/settings/tokens" target="_blank" rel="noreferrer">Open token settings</a>.</>}
       >
         <input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Paste the token" autoComplete="new-password" />
       </Field>
