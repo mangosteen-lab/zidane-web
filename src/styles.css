@@ -422,6 +422,10 @@ textarea.prose { font-family: var(--sans); font-size: var(--text-base); }
 .badge.tone-warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
 .badge.tone-accent { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
 .status-badge { font-weight: 600; padding-left: 7px; }
+/* A badge that is also the way to act on what it says. Colour and shape stay the
+   badge's; only the cursor and the hover say it can be pressed. */
+.badge-action { font: inherit; font-size: var(--text-xs); font-weight: 500; cursor: pointer; }
+.badge-action:hover { border-color: currentColor; }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--skip); }
 /* `color` as well as `background`: the pulse ring below is drawn in `currentColor`, and

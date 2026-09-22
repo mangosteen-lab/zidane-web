@@ -46,6 +46,10 @@ type Agent = {
   capacity: number; status: string; online: boolean; working?: boolean; last_seen: number;
   capabilities: Record<string, unknown>; telemetry?: Record<string, any>;
   icon?: AgentIcon | null;
+  /** Where it runs, as it said on its last connection — which is where an upgrade runs. */
+  hostname?: string; platform?: string; arch?: string;
+  /** The newest release this server knows of, and whether this agent is behind it. */
+  latest_version?: string | null; update_available?: boolean;
   /** Set on an agent in a shared room that this account does not own. */
   owner?: { user_id: string; display_name: string };
 };
@@ -185,6 +189,73 @@ function UsageMeter({ label, used, total, percent, compact }: Usage & { compact?
     <span className="usage-value">{share.toFixed(share < 10 ? 1 : 0)}%</span>
     {!compact && <span className="usage-detail muted">{detail}</span>}
   </div>;
+}
+
+/** What the installer prints when it finishes, and the only thing that upgrades an agent. */
+const UPGRADE_SCRIPT_URL = "https://raw.githubusercontent.com/mangosteen-lab/zidane-agent/main/scripts/upgrade-container.sh";
+
+export function upgradeCommand(container = "<container>") {
+  return `curl -fsSL ${UPGRADE_SCRIPT_URL} | sudo bash -s -- ${container}`;
+}
+
+/**
+ * That an agent is behind the newest release, and what to do about it.
+ *
+ * Kept out of `Presence` on purpose. Presence is one state and this is not one: an
+ * agent three releases old is working perfectly well, and saying so where `Online`
+ * goes would replace a fact somebody needs with one they can act on later.
+ *
+ * It is a button rather than a hint because the answer is a command to run somewhere
+ * else, and a badge that cannot tell you where is a badge that sends you looking.
+ */
+function UpdateBadge({ agent }: { agent: Agent }) {
+  const [open, setOpen] = useState(false);
+  if (!agent.update_available) return null;
+  return <>
+    <button
+      className="badge tone-warn badge-action"
+      onClick={() => setOpen(true)}
+      title={`Running ${agent.agent_version || "an unknown version"}; ${agent.latest_version} is out. Click for how to upgrade.`}
+    >
+      <Icon name="download" />Update available
+    </button>
+    {open && <UpgradeDialog agent={agent} onClose={() => setOpen(false)} />}
+  </>;
+}
+
+/**
+ * How to upgrade this agent, which is a command on its host rather than a button here.
+ *
+ * The console has no way in and is not getting one: the agent runs unprivileged in a
+ * container that mounts nothing but its own state, so it cannot replace itself, and
+ * giving it the means would give the same means to every command a session runs. So
+ * this says exactly where to go and what to type, and says why it is not doing it.
+ */
+function UpgradeDialog({ agent, onClose }: { agent: Agent; onClose: () => void }) {
+  const command = upgradeCommand();
+  return <Modal
+    title="Update available"
+    description={`${agent.name} is running ${agent.agent_version || "an unknown version"}. The newest release is ${agent.latest_version}.`}
+    onClose={onClose}
+    footer={<button className="btn-secondary" onClick={onClose}>Close</button>}
+  >
+    <div className="stack">
+      <p className="muted small">
+        An upgrade replaces the container on the host it runs on{agent.hostname ? <> — it last reported <code className="mono">{agent.hostname}</code></> : null}.
+        The console cannot do it from here: the agent has no way to reach its own host, which is what keeps a session inside the container from reaching out of it.
+      </p>
+      <p className="muted small">Run this there, with the container name you gave it at install:</p>
+      <div className="row">
+        <code className="config-block mono">{command}</code>
+        <CopyButton value={command} label="the upgrade command" />
+      </div>
+      <p className="muted small">
+        It runs the target release's own installer, keeps the state directory as it is,
+        and rolls back if the new container will not stay up. An agent installed as a
+        service rather than a container is upgraded by re-running its installer.
+      </p>
+    </div>
+  </Modal>;
 }
 
 /** The model the agent reports it is running under, which only the agent knows. */
@@ -2438,7 +2509,12 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
         <SectionHeader title="Runtime identity" level={3} />
         <table className="kv-table"><tbody>
           <tr><td className="kv-key">Agent ID</td><td className="kv-val">{agent.agent_id}</td></tr>
-          <tr><td className="kv-key">Version</td><td className="kv-val">{agent.agent_version || "—"}</td></tr>
+          <tr><td className="kv-key">Version</td><td className="kv-val">
+            <span className="row">{agent.agent_version || "—"}<UpdateBadge agent={agent} /></span>
+          </td></tr>
+          <tr><td className="kv-key">Host</td><td className="kv-val">
+            {agent.hostname || "—"}{agent.platform ? <span className="muted small"> · {agent.platform}/{agent.arch}</span> : null}
+          </td></tr>
           <tr><td className="kv-key">Last seen</td><td className="kv-val" title={exactTime(agent.last_seen)}>{formatAgo(agent.last_seen)}</td></tr>
         </tbody></table>
       </div>
@@ -2934,7 +3010,7 @@ export function Fleet({ manage, chat }: { manage: (agentId: string) => void; cha
                     </div>
                   </div>
                 </td>
-                <td><Presence agent={agent} /></td>
+                <td><div className="row"><Presence agent={agent} /><UpdateBadge agent={agent} /></div></td>
                 <td><ModelChip telemetry={telemetry} /></td>
                 <td><div className="sessions">
                   <b>{used} / {agent.capacity}</b>

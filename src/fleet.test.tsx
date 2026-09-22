@@ -73,6 +73,33 @@ describe("Fleet", () => {
     expect(warning.getAttribute("title")).toContain("Models page");
   });
 
+  it("says which agents are behind the newest release, and where to upgrade them", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") {
+        return { items: [
+          agent("stale", { agent_version: "1.5.0", latest_version: "1.6.0", update_available: true, hostname: "build-box-7" }),
+          agent("current", { agent_version: "1.6.0", latest_version: "1.6.0", update_available: false }),
+        ] };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    await mount();
+    const badges = [...host.querySelectorAll(".badge-action")];
+    // One row, not both: an agent on the newest release is not nagged.
+    expect(badges.length).toBe(1);
+    expect(badges[0].textContent).toContain("Update available");
+
+    // The answer is a command on the agent's own host, so the badge has to say which
+    // host and what to type — a badge that cannot sends somebody looking.
+    await act(async () => { badges[0].dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const dialog = document.querySelector("[role=dialog]");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("1.5.0");
+    expect(dialog!.textContent).toContain("1.6.0");
+    expect(dialog!.textContent).toContain("build-box-7");
+    expect(dialog!.textContent).toContain("upgrade-container.sh");
+  });
+
   it("offers a sync on every row, and reports what moved", async () => {
     vi.mocked(api.post).mockResolvedValue({
       skills: { created: 1, updated: 2, removed: 0 },
