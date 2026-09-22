@@ -73,6 +73,79 @@ function LastSync({ entry }: { entry?: RepositorySync | null }) {
   </span>;
 }
 
+/** What the template puts in a new repository, and where it comes from. */
+const TEMPLATE_URL = "https://github.com/mangosteen-lab/zidane-resource";
+
+type CreatedRepository = SkillRepository & { full_name: string };
+
+/**
+ * Make the repository instead of asking for one that already exists.
+ *
+ * The hard part of this integration was never the token: it was knowing that a branch
+ * wants `skills/`, `config-maps/` and `knowledge/` laid out a particular way, which
+ * people found out by exporting into an empty repository and reading what came back.
+ * The template is that knowledge as files, and this copies it into a repository of
+ * their own — private, connected, and with an example of each kind already in it.
+ *
+ * It asks for a token here rather than reusing the one in the form behind it, because
+ * they are not the same permission: committing to a repository needs Contents, and
+ * creating one needs Administration. A token that can do the first is routinely unable
+ * to do the second, and silently reusing it would fail at the confusing end.
+ */
+function CreateFromTemplate({ onCreated, onClose }: {
+  onCreated: (created: CreatedRepository) => void; onClose: () => void;
+}) {
+  const [name, setName] = useState("zidane-resources");
+  const [owner, setOwner] = useState("");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  async function create() {
+    setBusy(true); setError(null);
+    try {
+      onCreated(await api.post<CreatedRepository>("/skill-repository/from-template", {
+        name: name.trim(), owner: owner.trim(), token: token.trim(), private: true,
+      }));
+    } catch (exception) { setError(exception); } finally { setBusy(false); }
+  }
+
+  return <Modal
+    title="Create a resource repository"
+    description={<>A private repository on GitHub, copied from <a href={TEMPLATE_URL} target="_blank" rel="noreferrer">the template</a> and connected to this account.</>}
+    width="md"
+    onClose={onClose}
+    footer={<>
+      <button className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+      <button className="btn-primary" onClick={create} disabled={busy || !name.trim() || !token.trim()}>
+        {busy ? <><Spinner /> Creating…</> : "Create repository"}
+      </button>
+    </>}
+  >
+    <ErrorNotice error={error} />
+    <div className="form-grid">
+      <Field label="Repository name" help="Letters, digits, dot, dash and underscore.">
+        <input value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoFocus />
+      </Field>
+      <Field label="Owner" help="Blank creates it under the token’s own account. Otherwise an organization it may create repositories in.">
+        <input value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="your-org (optional)" spellCheck={false} />
+      </Field>
+      <Field
+        label="GitHub token"
+        wide
+        help={<>Creating a repository needs more than committing to one: a classic token with the <code>repo</code> scope, or a fine-grained token with Administration and Contents both set to Read and write. <a href="https://github.com/settings/tokens" target="_blank" rel="noreferrer">Open token settings</a>.</>}
+      >
+        <input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Paste the token" autoComplete="new-password" />
+      </Field>
+    </div>
+    <p className="muted small">
+      It starts with the template’s files — an example skill, config map and knowledge
+      article — and none of its history. The token is stored the same way the settings
+      behind this store one, and is what the export and import use afterwards.
+    </p>
+  </Modal>;
+}
+
 export function GitIntegration({ skills, maps, articles, reload, onStatus }: {
   skills: number; maps: number; articles: number; reload: () => void;
   onStatus?: (repository: SkillRepository | null) => void;
@@ -88,6 +161,7 @@ export function GitIntegration({ skills, maps, articles, reload, onStatus }: {
   const [message, setMessage] = useState("");
   const [outcome, setOutcome] = useState<SyncOutcome | null>(null);
   const [tested, setTested] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState<Busy>("");
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
@@ -275,6 +349,12 @@ export function GitIntegration({ skills, maps, articles, reload, onStatus }: {
           <button className="btn-primary" onClick={save} disabled={busy !== "" || !url.trim()}>
             {busy === "save" ? <><Spinner /> Saving…</> : "Save settings"}
           </button>
+          {/* Only while there is nothing configured. Offered beside a working
+              connection it reads as a way to replace it, which it is not: it makes a
+              second repository and quietly points the account at the empty one. */}
+          {!repository?.url && <button className="btn-secondary" onClick={() => setCreating(true)} disabled={busy !== ""}>
+            <Icon name="plus" /> Create one from the template
+          </button>}
           <button className="btn-secondary" onClick={() => void loadBranches(true)} disabled={busy !== "" || !connected || dirty} title={dirty ? "Save the settings first" : undefined}>
             {busy === "test" ? <><Spinner /> Testing…</> : <><Icon name="pulse" /> Test connection</>}
           </button>
@@ -357,5 +437,18 @@ export function GitIntegration({ skills, maps, articles, reload, onStatus }: {
       </Banner>}
       {confirm.dialog}
     </Modal>}
+
+    {creating && <CreateFromTemplate
+      onClose={() => setCreating(false)}
+      onCreated={(created) => {
+        setCreating(false);
+        // Connected already — the route stores the settings as part of creating it, so
+        // there is nothing left to save and nothing to type in twice.
+        setRepository(created); setUrl(created.url); setVisibility(created.visibility);
+        setToken(""); setBranches(null); setTested(false); setError(null);
+        onStatus?.(created);
+        toast(<>Created <b>{created.full_name}</b> and connected it</>);
+      }}
+    />}
   </>;
 }

@@ -104,6 +104,61 @@ describe("Git integration", () => {
     expect(text()).toContain("a commit never does");
   });
 
+  const EMPTY_REPO = {
+    url: "", provider: "", visibility: "private", default_branch: "",
+    token_configured: false, last_export: null, last_import: null, updated_at: 0,
+  };
+
+  it("does not offer to make a repository beside one that is already connected", async () => {
+    await openDialog();
+    // It would read as a way to replace the connection. It is not: it makes a second
+    // repository and points the account at the empty one.
+    expect(button("Create one from the template")).toBeUndefined();
+  });
+
+  it("offers to make the repository when there is none", async () => {
+    mockApi(EMPTY_REPO);
+    await openDialog();
+    expect(button("Create one from the template")).toBeDefined();
+  });
+
+  it("creates a private repository from the template and connects to it", async () => {
+    mockApi(EMPTY_REPO);
+    const created = {
+      url: "https://github.com/ada/zidane-resources", provider: "github",
+      visibility: "private", default_branch: "main", token_configured: true,
+      last_export: null, last_import: null, updated_at: 1_760_000_500,
+      full_name: "ada/zidane-resources",
+    };
+    vi.mocked(api.post).mockResolvedValue(created);
+    await openDialog();
+    await click(button("Create one from the template"));
+
+    const dialog = [...host.ownerDocument.querySelectorAll("[role=dialog]")].at(-1)!;
+    expect(dialog.textContent).toContain("Create a resource repository");
+    // Creating a repository and committing to one are different permissions, so the
+    // help has to say so rather than pointing at the Contents-only token settings.
+    expect(dialog.textContent).toContain("Administration");
+
+    const type = async (selector: string, value: string) => {
+      const field = dialog.querySelector<HTMLInputElement>(selector)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await type('input[type=password]', "ghp_token");
+    await click([...dialog.querySelectorAll("button")].find((node) => node.textContent?.startsWith("Create repository")));
+
+    expect(api.post).toHaveBeenCalledWith("/skill-repository/from-template", {
+      name: "zidane-resources", owner: "", token: "ghp_token", private: true,
+    });
+    // Connected by the same action: a repository made for this account and then not
+    // wired to it looks done and syncs nothing.
+    expect(text()).toContain("ada/zidane-resources");
+    expect(host.ownerDocument.querySelector(".git-summary")?.textContent).toContain("Connected");
+  });
+
   it("reads owner/repo out of a clone URL", () => {
     expect(repositoryLabel("https://github.com/me/skills.git")).toBe("me/skills");
     expect(repositoryLabel("nonsense")).toBe("");
