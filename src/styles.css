@@ -1387,6 +1387,62 @@ textarea.masked {
 .chat-start b { color: var(--text-strong); font-size: var(--text-lg); }
 .chat-blank { display: grid; place-items: center; height: 100%; padding: var(--s6); text-align: center; color: var(--muted); }
 
+/* ------------------------------------------------------------------ the inbox
+ *
+ * One list across every room and agent, grouped by what is waiting on the reader. The
+ * tier is carried by the stripe down the left of a row rather than by the row's own
+ * colour: a list where four rows in five are tinted is a list with no emphasis in it.
+ */
+.rail-inbox { margin-bottom: var(--s1); }
+.rail-inbox .label { font-weight: 600; }
+.inbox-list { overflow-y: auto; padding: var(--s2) 0 var(--s4); }
+.inbox-heading {
+  display: flex; align-items: center; gap: var(--s2);
+  margin: var(--s3) var(--s4) var(--s1); font-size: var(--text-xs); font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.inbox-heading .dim { font-weight: 500; letter-spacing: 0; text-transform: none; opacity: 0.8; }
+.inbox-heading .count { margin-left: auto; font-variant-numeric: tabular-nums; opacity: 0.75; }
+.inbox-heading.attention { color: var(--fail); }
+.inbox-heading.working { color: var(--accent); }
+.inbox-row {
+  display: flex; align-items: stretch; gap: var(--s3); width: 100%;
+  padding: var(--s2) var(--s4); border: 0; border-radius: 0;
+  background: none; text-align: left; color: var(--text);
+}
+.inbox-row:hover:not(:disabled) { background: var(--surface-2); }
+.inbox-row.active { background: var(--accent-soft); }
+/* Read while this visit lasted: still there to click back into, no longer shouting. */
+.inbox-row.read { opacity: 0.6; }
+.inbox-mark { flex: none; width: 3px; border-radius: var(--radius-pill); background: var(--border-strong); }
+.inbox-row.attention .inbox-mark { background: var(--fail); }
+.inbox-row.working .inbox-mark { background: var(--accent); }
+.inbox-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.inbox-line { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; }
+.inbox-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--text-md); font-weight: 600; color: var(--text-strong);
+}
+.inbox-when { margin-left: auto; flex: none; font-size: var(--text-xs); color: var(--muted); }
+.inbox-where {
+  flex: none; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--text-sm); font-weight: 600; color: var(--muted);
+}
+.inbox-preview {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--text-sm); color: var(--muted);
+}
+.inbox-preview b { font-weight: 600; color: var(--text); }
+.inbox-row .unread { margin-left: auto; }
+.inbox-cause {
+  flex: none; padding: 0 6px; border-radius: var(--radius-pill);
+  font-size: var(--text-xs); font-weight: 700;
+  background: var(--surface-3); color: var(--muted);
+}
+.inbox-cause.mention { background: var(--fail-bg); color: var(--fail); }
+.inbox-cause.failure { background: var(--warn-bg); color: var(--warn); }
+.inbox-cause.working { background: var(--accent-soft); color: var(--accent); }
+
 .chat-day {
   display: flex; align-items: center; gap: var(--s3); margin: var(--s3) var(--s4);
   font-size: var(--text-sm); font-weight: 600; color: var(--muted);

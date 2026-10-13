@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AVATAR_TONES, avatarTone, commandKey, commandToken, conversationTotals, dayLabel, initials,
-  mergeSeen, opensNewDay, sameBlock, scopeUnread, splitCommand, unreadCount,
+  inboxEntries, mergeSeen, opensNewDay, sameBlock, scopeUnread, splitCommand, unreadCount,
 } from "./chatFormat";
 import type { ChatActivity, ConversationActivity } from "./chatFormat";
 
@@ -151,6 +151,77 @@ describe("unread counts", () => {
   it("clamps at nothing when history was deleted under a read count", () => {
     expect(unreadCount({ "room:r1": 2 }, { "room:r1": 12 }, "room:r1")).toBe(0);
     expect(unreadCount({}, { "room:gone": 4 }, "room:gone")).toBe(0);
+  });
+});
+
+describe("the inbox", () => {
+  const said = (text: string, extra: Record<string, unknown> = {}) => ({
+    author_type: "agent", author_name: "jeff", text, kind: null, outcome: null,
+    created: 100, ...extra,
+  });
+  const conversation = (id: string, over: Record<string, unknown>) => ({
+    thread_id: id, room_id: null, agent_id: "a1", title: id, status: "live" as const,
+    messages: 1, last_message_at: 100, working: false, mention: false,
+    newest: said("something happened"), ...over,
+  });
+
+  const activity: ChatActivity = {
+    rooms: [],
+    agents: [{
+      agent_id: "a1", messages: 1, last_message_at: 400, mention: false,
+      // An event with no conversation: a scheduled run that failed lands on the stream.
+      newest: said("Scheduled task “Reindex” failed.", {
+        kind: "task_report", outcome: "error", created: 400,
+      }),
+    }],
+    threads: [
+      conversation("ordinary", { last_message_at: 500, newest: said("done", { created: 500 }) }),
+      conversation("busy", { working: true, last_message_at: 200 }),
+      conversation("named", { mention: true, last_message_at: 100 }),
+      conversation("read-already", { messages: 3, last_message_at: 900 }),
+    ],
+  };
+  const totals = conversationTotals(activity);
+  const entries = inboxEntries(activity, totals, { "thread:read-already": 3 });
+
+  it("puts what is waiting on a person above what is merely new", () => {
+    expect(entries.map((entry) => [entry.key, entry.tier, entry.cause])).toEqual([
+      // Everything that wants a person first — newest of those at the top — then what
+      // is being answered, and only then what is merely new, however recent it is.
+      ["agent:a1", "attention", "failure"],
+      ["thread:named", "attention", "mention"],
+      ["thread:busy", "working", "working"],
+      ["thread:ordinary", "new", ""],
+    ]);
+  });
+
+  it("leaves out what has been read, and keeps newest first inside a tier", () => {
+    expect(entries.some((entry) => entry.key === "thread:read-already")).toBe(false);
+    const fresh = inboxEntries(
+      { ...activity, agents: [], threads: (activity.threads ?? []).slice(0, 2) },
+      totals,
+      {},
+    );
+    expect(fresh.map((entry) => entry.key)).toEqual(["thread:busy", "thread:ordinary"]);
+  });
+
+  it("titles a main stream by what landed on it, since it has no title of its own", () => {
+    const stream = entries.find((entry) => entry.key === "agent:a1")!;
+    expect(stream.title).toBe("Scheduled task “Reindex” failed.");
+    expect(stream.threadId).toBe("");
+    expect(stream.agentId).toBe("a1");
+  });
+
+  it("does not call a conversation broken because somebody said the word", () => {
+    const talking = inboxEntries(
+      { rooms: [], agents: [], threads: [conversation("t9", {
+        newest: said("the deploy hit an error, retrying", { outcome: "error" }),
+      })] },
+      { "thread:t9": 1 },
+      {},
+    );
+    // No `kind`, so nobody generated it: an agent talking about a failure is talking.
+    expect(talking[0].tier).toBe("new");
   });
 });
 

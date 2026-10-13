@@ -52,6 +52,10 @@ const PATHS = {
     <circle cx="7.2" cy="7.2" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
     <path d="m10.6 10.6 3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
   </>,
+  inbox: <>
+    <path d="M2.2 9.2 4 3.4h8L13.8 9.2v3.4H2.2z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M2.2 9.2h3.2a2.6 2.6 0 0 0 5.2 0h3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </>,
   stack: <>
     <path d="M8 1.9 14.2 5 8 8.1 1.8 5z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
     <path d="m1.8 8 6.2 3.1L14.2 8M1.8 11l6.2 3.1L14.2 11" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />

@@ -178,6 +178,111 @@ export function unreadCount(
   return Math.max(0, (totals[key] ?? 0) - (seen[key] ?? 0));
 }
 
+/* ------------------------------------------------------------------ the inbox
+ *
+ * A count tells somebody how much they have not read; it does not tell them what to
+ * read first. Twenty new messages across six conversations is a number, and the thing
+ * that actually wants an answer — a scheduled run that failed, somebody writing to them
+ * by name — is somewhere inside it.
+ *
+ * So the inbox is one list across every room and every agent, ordered by what is
+ * waiting on the reader rather than by what arrived last. Tiering is here, with the
+ * rest of the arithmetic, because it is a decision about the data: the server reports
+ * facts and nothing more, and what those facts mean is one rule in one place.
+ */
+
+/** What a row is doing at the top, the middle, or the bottom of the list. */
+export type InboxTier = "attention" | "working" | "new";
+
+/** Why it is in that tier. The words belong to the view; the judgement belongs here. */
+export type InboxCause = "mention" | "failure" | "working" | "";
+
+export type InboxEntry = ConversationFacts & {
+  /** What marks it read. */
+  key: string;
+  /** The conversation to open; empty for a room's or an agent's main stream. */
+  threadId: string;
+  roomId: string | null;
+  agentId: string | null;
+  /** The conversation's own title, or the first line of what landed on a main stream. */
+  title: string;
+  unread: number;
+  at: number;
+  tier: InboxTier;
+  cause: InboxCause;
+};
+
+const TIER_ORDER: Record<InboxTier, number> = { attention: 0, working: 1, new: 2 };
+
+/**
+ * Why this conversation is worth opening before the next one.
+ *
+ * Waiting on a person — addressed to them, or broken — outranks being worked on, which
+ * outranks merely new. Inside a tier the newest comes first: once two rows both need
+ * somebody, which of them is more urgent is not something a rule here can know.
+ *
+ * A row that is both addressed to somebody and a failure is labelled a mention, since
+ * that is the half of it that names who should act.
+ */
+export function classify(facts: ConversationFacts, working: boolean): { tier: InboxTier; cause: InboxCause } {
+  if (facts.mention) return { tier: "attention", cause: "mention" };
+  // Only an event the control plane generated: an agent writing the word "error" is
+  // talking, and a conversation is not a failure because it discussed one.
+  if (facts.newest?.kind && facts.newest.outcome === "error") {
+    return { tier: "attention", cause: "failure" };
+  }
+  if (working) return { tier: "working", cause: "working" };
+  return { tier: "new", cause: "" };
+}
+
+/**
+ * Everything with something unread in it, most pressing first.
+ *
+ * A conversation and a main stream are both rows here: an event with no conversation —
+ * a scheduled run's report, a connector going down — lands on a stream, and leaving
+ * those out would hide exactly the rows this list exists for.
+ */
+export function inboxEntries(
+  activity: ChatActivity,
+  totals: Record<string, number>,
+  seen: Record<string, number>,
+): InboxEntry[] {
+  const entries: InboxEntry[] = [];
+  const add = (
+    key: string,
+    threadId: string,
+    roomId: string | null,
+    agentId: string | null,
+    title: string,
+    at: number | null,
+    facts: ConversationFacts,
+    working: boolean,
+  ) => {
+    const unread = unreadCount(totals, seen, key);
+    if (!unread) return;
+    entries.push({
+      key, threadId, roomId, agentId, unread, ...facts,
+      title: title || facts.newest?.text.split("\n")[0] || "New message",
+      at: at ?? facts.newest?.created ?? 0,
+      ...classify(facts, working),
+    });
+  };
+  for (const room of activity.rooms ?? []) {
+    add(`room:${room.room_id}`, "", room.room_id, null, "", room.last_message_at, room, false);
+  }
+  for (const agent of activity.agents ?? []) {
+    add(`agent:${agent.agent_id}`, "", null, agent.agent_id, "", agent.last_message_at, agent, false);
+  }
+  for (const thread of activity.threads ?? []) {
+    add(
+      `thread:${thread.thread_id}`, thread.thread_id, thread.room_id, thread.agent_id,
+      thread.title, thread.last_message_at, thread, thread.working,
+    );
+  }
+  return entries.sort((left, right) =>
+    TIER_ORDER[left.tier] - TIER_ORDER[right.tier] || right.at - left.at);
+}
+
 /* --------------------------------------------------- $skills and \built-ins
  *
  * A message may open with `$skill args…`, which tells the agent to do the work with

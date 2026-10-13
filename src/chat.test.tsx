@@ -258,6 +258,83 @@ describe("Chat", () => {
     expect(row.querySelector(".unread")).toBeNull();
   });
 
+  it("opens on an inbox that says what to read first, across every conversation", async () => {
+    localStorage.clear();
+    vi.mocked(api.put).mockResolvedValue({});
+    const base = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) => path === "/chat/activity"
+      ? {
+        rooms: [{ room_id: "r1", messages: 0, last_message_at: null, newest: null, mention: false }],
+        agents: [{
+          agent_id: "a2", messages: 1, last_message_at: 1_760_000_900, mention: false,
+          newest: {
+            author_type: "agent", author_name: "deployer", kind: "task_report", outcome: "error",
+            text: "Scheduled task “Reindex” failed.", created: 1_760_000_900,
+          },
+        }, { agent_id: "a1", messages: 0, last_message_at: null, newest: null, mention: false }],
+        threads: [{
+          thread_id: "t1", agent_id: "a1", room_id: null, title: "fix the flaky search test",
+          status: "live", messages: 2, last_message_at: 1_760_000_100, working: false, mention: false,
+          newest: {
+            author_type: "agent", author_name: "jeff", kind: null, outcome: null,
+            text: "It races on the index refresh.", created: 1_760_000_100,
+          },
+        }],
+        read: {},
+      }
+      : base(path));
+    await mount();
+
+    // No room picked and none needed: what is new is the landing view.
+    const headings = [...host.querySelectorAll(".inbox-heading")].map((node) => node.textContent);
+    expect(headings[0]).toContain("Needs you");
+    const rows = [...host.querySelectorAll(".inbox-row")];
+    // A failed run sits above an ordinary reply, whichever conversation each is in.
+    expect(rows[0].textContent).toContain("Scheduled task “Reindex” failed.");
+    expect(rows[0].textContent).toContain("deployer");
+    expect(rows[1].textContent).toContain("fix the flaky search test");
+    // Each row says where it came from, because the list crosses every conversation.
+    expect(rows[1].textContent).toContain("jeff");
+    // The rail counts all of it in one badge.
+    const inboxRow = host.querySelector(".rail-inbox")!;
+    expect(inboxRow.querySelector(".unread")!.textContent).toBe("3");
+
+    // Following a row reads that conversation and opens it — and leaves the row in
+    // place, read, rather than pulling it out from under the pointer.
+    await click(rows[1]);
+    expect(api.put).toHaveBeenCalledWith("/chat/read", { marks: { "thread:t1": 2 } });
+    expect(host.textContent).toContain("It races on the index refresh.");
+  });
+
+  it("marks everything in the inbox read in one go", async () => {
+    localStorage.clear();
+    vi.mocked(api.put).mockResolvedValue({});
+    const base = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) => path === "/chat/activity"
+      ? {
+        rooms: [{ room_id: "r2", messages: 4, last_message_at: 1_760_000_050, mention: false,
+          newest: {
+            author_type: "user", author_name: "Bob", kind: null, outcome: null,
+            text: "shipping at four", created: 1_760_000_050,
+          } }],
+        agents: [],
+        threads: [{
+          thread_id: "t1", agent_id: "a1", room_id: null, title: "fix the flaky search test",
+          status: "live", messages: 2, last_message_at: 1_760_000_100, working: false, mention: false,
+          newest: {
+            author_type: "agent", author_name: "jeff", kind: null, outcome: null,
+            text: "It races on the index refresh.", created: 1_760_000_100,
+          },
+        }],
+        read: {},
+      }
+      : base(path));
+    await mount();
+    await click(button("Mark all read"));
+    expect(api.put).toHaveBeenCalledWith("/chat/read", { marks: { "room:r2": 4, "thread:t1": 2 } });
+    expect(host.querySelector(".rail-inbox")!.querySelector(".unread")).toBeNull();
+  });
+
   it("draws a reply the provider refused as an event, not as something the agent said", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/rooms") return { items: [{ room_id: "r1", name: "all agents", is_default: true }] };
@@ -361,8 +438,9 @@ describe("Chat", () => {
     // that picks an agent comes after it — so at the moment `$` is typed there is no
     // target to filter by, and the union is the only answer available. Recorded here
     // because it reads like the leak it is not: in a direct conversation the same menu
-    // is scoped to one agent (see the test above).
-    await mount();
+    // is scoped to one agent (see the test above). Opened on a room rather than on the
+    // inbox, which is where chat lands when a link does not say otherwise.
+    await mount({ open: { roomId: "r1" } });
     const box = await type("$");
     await act(async () => {
       box.setSelectionRange(1, 1);

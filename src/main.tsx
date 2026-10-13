@@ -28,7 +28,8 @@ import { MyOrg, RoomDetail, RoomMember, forgetMe, isActiveMember, personLabel, u
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
   BUILT_IN_COMMANDS, ChatActivity, clockTime, CommandSigil, commandKey, commandToken,
-  conversationTotals, dayLabel, mergeSeen, opensNewDay, sameBlock, scopeUnread, splitCommand,
+  conversationTotals, dayLabel, InboxCause, InboxEntry, InboxTier, inboxEntries, mergeSeen,
+  opensNewDay, sameBlock, scopeUnread, splitCommand,
 } from "./lib/chatFormat";
 import {
   exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatElapsed,
@@ -1933,6 +1934,12 @@ export function Chat({ manage, open }: {
   const [org, setOrg] = useState<MyOrg | null>(null);
   const [people, setPeople] = useState("");
   const [topic, setTopic] = useState(open?.threadId ?? "");
+  // What the list column is showing: a room's or an agent's conversations, or the
+  // inbox across all of them. Landing on the inbox unless the link said where to go —
+  // what is new is the question somebody opens chat with.
+  const [view, setView] = useState<"chat" | "inbox">(
+    open?.roomId || open?.agentId || open?.threadId ? "chat" : "inbox",
+  );
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [activity, setActivity] = useState<ChatActivity>({ rooms: [], agents: [] });
@@ -2022,14 +2029,31 @@ export function Chat({ manage, open }: {
   // Looking at a room or an agent reads its main stream — the list of what has been
   // talked about — and keeps reading it while it stays open. What was said *inside* a
   // conversation is read by opening that conversation, below: a glance at a list of
-  // twenty topics is not twenty conversations read.
+  // twenty topics is not twenty conversations read. Opening a conversation from the
+  // inbox reads that conversation alone; the stream it hangs off was never looked at.
   useEffect(() => {
-    if (targetKey) markRead([targetKey]);
-  }, [targetKey, markRead]);
+    if (targetKey && view === "chat") markRead([targetKey]);
+  }, [targetKey, view, markRead]);
   // The conversation open on the screen, wherever it was opened from.
   useEffect(() => {
     if (topic) markRead([`thread:${topic}`]);
   }, [topic, markRead]);
+
+  // Everything unread, across every room and agent, ordered by what is waiting.
+  const waiting = useMemo(() => inboxEntries(activity, totals, seen), [activity, totals, seen]);
+  const waitingCount = waiting.reduce((sum, entry) => sum + entry.unread, 0);
+
+  /** Follow a row out of the inbox, without leaving the inbox behind. */
+  function openWaiting(entry: InboxEntry) {
+    const next: ChatTarget | null = entry.roomId
+      ? { kind: "room", id: entry.roomId }
+      : entry.agentId ? { kind: "agent", id: entry.agentId } : null;
+    if (next) setTarget(next);
+    // A conversation opens beside the list it was found in; a main stream is a list of
+    // its own, so that one is a move rather than an opening.
+    if (entry.threadId) setTopic(entry.threadId);
+    else { setTopic(""); setView("chat"); }
+  }
 
   function sizeThread(next: number) {
     dragged.current = clampThread(next, shell.current?.getBoundingClientRect().width);
@@ -2041,6 +2065,7 @@ export function Chat({ manage, open }: {
 
   function choose(next: ChatTarget) {
     setTarget(next);
+    setView("chat");
     // Switching rooms or agents lands on that conversation's list, not on a topic from
     // the last one.
     setTopic("");
@@ -2099,8 +2124,9 @@ export function Chat({ manage, open }: {
   const activeAgent = target?.kind === "agent" ? agents.find((item) => item.agent_id === target.id) ?? null : null;
 
   // Something to list, and a conversation sitting beside that list rather than over it.
+  const inbox = view === "inbox";
   const scoped = Boolean(activeRoom || activeAgent);
-  const aside = wide && Boolean(topic) && scoped;
+  const aside = wide && Boolean(topic) && (scoped || inbox);
   const conversation = (asPanel: boolean) => <TopicView
     key={topic}
     threadId={topic}
@@ -2131,6 +2157,15 @@ export function Chat({ manage, open }: {
       <aside className="card chat-rail">
         {rooms.length + agents.length > SEARCHABLE_AT
           && <SearchField value={query} onChange={setQuery} placeholder="Search conversations" shortcut={false} />}
+        {/* Above the rooms, because it is the question somebody arrives with: what
+            moved while I was away, and which of it is mine to answer. */}
+        <button
+          className={`rail-item rail-inbox ${inbox ? "active" : ""}`}
+          onClick={() => { setView("inbox"); setTopic(""); }}
+        >
+          <Icon name="inbox" /><span className="label">Inbox</span>
+          <Unread count={waitingCount} />
+        </button>
         <div className="rail-heading">
           <span>Rooms</span>
           <IconButton icon="plus" label="New room" onClick={() => setCreating(true)} className="btn-sm" />
@@ -2155,7 +2190,18 @@ export function Chat({ manage, open }: {
         {!shownAgents.length && <div className="rail-empty">{filter ? "No matching agent." : "No agents registered."}</div>}
       </aside>
 
-      {scoped
+      {inbox
+        ? topic && !aside
+          ? conversation(false)
+          : <Inbox
+              entries={waiting}
+              rooms={rooms}
+              agents={agents}
+              openThreadId={aside ? topic : undefined}
+              onOpen={openWaiting}
+              onReadAll={() => markRead(waiting.map((entry) => entry.key))}
+            />
+        : scoped
         ? topic && !aside
           ? conversation(false)
           : <TopicList
@@ -2206,6 +2252,129 @@ export function Chat({ manage, open }: {
     />}
     {confirm.dialog}
   </section>;
+}
+
+/**
+ * The inbox: everything with something new in it, in one list.
+ *
+ * The rail answers "how much have I not read"; this answers "what do I read first",
+ * which is the question somebody actually has when six conversations moved while they
+ * were away. Rows come from every room and every agent at once, so finding the one that
+ * matters is not a tour of the rail, and they are grouped by what is waiting on the
+ * reader rather than by what arrived last: addressed to you, then broken, then being
+ * worked on, then merely new.
+ *
+ * A row stays on screen for as long as this visit lasts, even once reading it has
+ * cleared its count — a list that deletes the row under the pointer makes the next
+ * click land on something else.
+ */
+const INBOX_TIERS: { tier: InboxTier; heading: string; blurb: string }[] = [
+  { tier: "attention", heading: "Needs you", blurb: "Written to you, or something that failed" },
+  { tier: "working", heading: "Being answered", blurb: "An agent is in there now" },
+  { tier: "new", heading: "New", blurb: "" },
+];
+
+const INBOX_CAUSES: Record<InboxCause, string> = {
+  mention: "Mentions you",
+  failure: "Failed",
+  working: "Working…",
+  "": "",
+};
+
+function Inbox({ entries, rooms, agents, openThreadId, onOpen, onReadAll }: {
+  entries: InboxEntry[];
+  rooms: Room[];
+  agents: Agent[];
+  /** The conversation open beside this list, if one is. */
+  openThreadId?: string;
+  onOpen: (entry: InboxEntry) => void;
+  onReadAll: () => void;
+}) {
+  // What this visit has shown, so reading a row does not make it vanish mid-click. The
+  // ref lives as long as the inbox is on screen and is forgotten on the way out.
+  const held = useRef<InboxEntry[]>([]);
+  const live = new Set(entries.map((entry) => entry.key));
+  held.current = [
+    ...entries,
+    ...held.current.filter((entry) => !live.has(entry.key)),
+  ].sort((left, right) => INBOX_ORDER[left.tier] - INBOX_ORDER[right.tier] || right.at - left.at);
+  const shown = held.current;
+  const names = useMemo(() => ({
+    rooms: Object.fromEntries(rooms.map((item) => [item.room_id, item.name])),
+    agents: Object.fromEntries(agents.map((item) => [item.agent_id, item.name])),
+  }), [rooms, agents]);
+  /** Where a row came from: the room it is in, or the agent it is with. */
+  const where = (entry: InboxEntry) => entry.roomId
+    ? `#${names.rooms[entry.roomId] ?? "room"}`
+    : names.agents[entry.agentId ?? ""] ?? "Agent";
+
+  return <section className="card chat-main inbox">
+    <ChatHeader
+      title="Inbox"
+      topic={shown.length
+        ? <>{plural(entries.length, "conversation")} with something new <span className="dim">· most pressing first</span></>
+        : <>Nothing new <span className="dim">· every conversation here has been read</span></>}
+      actions={entries.length
+        ? <button className="btn-secondary btn-sm" onClick={onReadAll}>Mark all read</button>
+        : undefined}
+    />
+    {shown.length
+      ? <div className="inbox-list">
+          {INBOX_TIERS.map(({ tier, heading, blurb }) => {
+            const rows = shown.filter((entry) => entry.tier === tier);
+            if (!rows.length) return null;
+            return <Fragment key={tier}>
+              <div className={`inbox-heading ${tier}`}>
+                <span>{heading}</span>
+                {blurb && <span className="dim">{blurb}</span>}
+                <span className="count">{rows.length}</span>
+              </div>
+              {rows.map((entry) => <InboxRow
+                key={entry.key}
+                entry={entry}
+                where={where(entry)}
+                read={!live.has(entry.key)}
+                active={Boolean(openThreadId) && entry.threadId === openThreadId}
+                onOpen={() => onOpen(entry)}
+              />)}
+            </Fragment>;
+          })}
+        </div>
+      : <div className="chat-blank">
+          Nothing is waiting. New replies, scheduled runs and anything addressed to you
+          turn up here first.
+        </div>}
+  </section>;
+}
+
+const INBOX_ORDER: Record<InboxTier, number> = { attention: 0, working: 1, new: 2 };
+
+/** One row: what it is, where it came from, and why it is this far up the list. */
+function InboxRow({ entry, where, read, active, onOpen }: {
+  entry: InboxEntry; where: string; read: boolean; active: boolean; onOpen: () => void;
+}) {
+  const cause = INBOX_CAUSES[entry.cause];
+  return <button
+    className={`inbox-row ${entry.tier} ${read ? "read" : ""} ${active ? "active" : ""}`}
+    onClick={onOpen}
+    aria-current={active ? "true" : undefined}
+  >
+    <span className="inbox-mark" aria-hidden="true" />
+    <span className="inbox-body">
+      <span className="inbox-line">
+        <span className="inbox-title">{entry.title}</span>
+        {cause && <span className={`inbox-cause ${entry.cause}`}>{cause}</span>}
+        <span className="inbox-when">{formatAgo(entry.at)}</span>
+      </span>
+      <span className="inbox-line">
+        <span className="inbox-where">{where}</span>
+        {entry.newest && <span className="inbox-preview">
+          <b>{entry.newest.author_name}</b>{" "}{entry.newest.text.split("\n")[0]}
+        </span>}
+        {!read && <span className="unread">{entry.unread > 99 ? "99+" : entry.unread}</span>}
+      </span>
+    </span>
+  </button>;
 }
 
 /** A title for an article made from a memory: its first line, without the markdown. */
