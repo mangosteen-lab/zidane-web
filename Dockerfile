@@ -4,6 +4,10 @@ COPY package.json package-lock.json* ./
 RUN npm ci --silent || npm install --silent
 COPY tsconfig.json vite.config.ts index.html ./
 COPY src ./src
+# The manifest, the icons and the service worker. Vite copies this folder into the
+# build verbatim, so a missing COPY here is an app that silently stops being
+# installable rather than one that fails to build.
+COPY public ./public
 RUN npm run build
 
 FROM nginx:alpine

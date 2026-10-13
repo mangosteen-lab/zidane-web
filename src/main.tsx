@@ -18,6 +18,7 @@ import { AgentConnectors as AgentConnectorsPanel, ConnectorFromTemplate, Connect
 import { GitIntegration, type SkillRepository } from "./components/gitIntegration";
 import { TimezoneSelect } from "./components/timezone";
 import { useTimezone } from "./lib/timezone";
+import { usePwa } from "./lib/pwa";
 import { KnowledgeRepoForm, type SkillTemplate, SkillTemplatePicker } from "./components/skillTemplates";
 import { ServiceMark, hasServiceMark } from "./components/serviceMarks";
 import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
@@ -4746,6 +4747,9 @@ export function App() {
   // a module, so nothing below would know to render again. This is the one place that
   // re-renders all of them.
   useTimezone();
+  // Registered from the shell, above the sign-in gate: a console that is not signed in
+  // is still the one being installed, and still the one that needs updating.
+  const { updateReady, applyUpdate, installable, install } = usePwa();
   const [page, setPage] = useState(() => location.hash.replace(/^#\/?/, "") || "fleet");
   useEffect(() => {
     const changed = () => setPage(location.hash.replace(/^#\/?/, "") || "fleet");
@@ -4796,10 +4800,20 @@ export function App() {
       <div className="sidebar-footer">
         <ThemeToggle theme={theme} onChange={setTheme} />
         <TimezoneSelect />
+        {/* Only where the browser has offered: an install button that cannot install
+            is worse than none. Safari never offers — there it is Share, Add to Home
+            Screen, and no page can ask on its behalf. */}
+        {installable && <button onClick={() => void install()}><Icon name="download" />Install app</button>}
         <button onClick={() => logout().then(() => { forgetMe(); setAuthenticated(false); })}><Icon name="back" />Sign out</button>
       </div>
     </nav>
     <main className="main">{content}</main>
+    {/* An installed console keeps running the code it launched with until it is told
+        to reload, so being out of date is said rather than waited out. */}
+    {updateReady && <div className="app-update" role="status">
+      <span>A new version of the console is ready.</span>
+      <button className="btn-sm" onClick={applyUpdate}>Reload</button>
+    </div>}
   </div>;
 }
 

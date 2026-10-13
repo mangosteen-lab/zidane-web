@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Zidane">
+  <!-- The console's own mark, the one the sidebar draws before its wordmark: a teal
+       frame on the sidebar's near-black. Kept inside the middle 55% so the same shape
+       survives a maskable crop (see icon-maskable-512.png), which is why the rounded
+       ground here is a separate rect rather than a clip on the whole canvas. -->
+  <rect width="512" height="512" rx="112" fill="#111820" />
+  <rect x="116" y="116" width="280" height="280" rx="92" fill="#14b8a6" />
+  <rect x="163" y="163" width="186" height="186" rx="45" fill="#111820" />
+</svg>

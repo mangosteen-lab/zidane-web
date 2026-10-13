@@ -1008,6 +1008,19 @@ table { width: 100%; border-collapse: collapse; }
   .page-actions { width: 100%; }
 }
 
+/* Out of date is said, not waited out: an installed console runs the code it launched
+   with until somebody reloads it. Above everything, clear of the home bar. */
+.app-update {
+  position: fixed; z-index: 80; left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--s4) + env(safe-area-inset-bottom, 0px));
+  display: flex; align-items: center; gap: var(--s3);
+  padding: var(--s2) var(--s2) var(--s2) var(--s4);
+  border: 1px solid var(--border); border-radius: var(--radius-pill);
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg);
+  font-size: var(--text-base); max-width: calc(100vw - 2 * var(--s4));
+}
+.app-update button { flex: none; }
+
 /* ============================================================= 5. surfaces */
 
 /* --- the agent page ------------------------------------------------------ */
