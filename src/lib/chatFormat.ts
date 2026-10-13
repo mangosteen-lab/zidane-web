@@ -206,6 +206,15 @@ export type InboxEntry = ConversationFacts & {
   agentId: string | null;
   /** The conversation's own title, or the first line of what landed on a main stream. */
   title: string;
+  /**
+   * The line under the title: what was said, never the title again.
+   *
+   * A conversation has a title of its own, so the newest message is new information. A
+   * main stream has no title but the message, so the title takes its first line and
+   * this takes what is left — an event's headline and its detail, rather than its
+   * headline twice.
+   */
+  preview: string;
   unread: number;
   at: number;
   tier: InboxTier;
@@ -260,9 +269,11 @@ export function inboxEntries(
   ) => {
     const unread = unreadCount(totals, seen, key);
     if (!unread) return;
+    const [headline, ...rest] = (facts.newest?.text ?? "").split("\n");
     entries.push({
       key, threadId, roomId, agentId, unread, ...facts,
-      title: title || facts.newest?.text.split("\n")[0] || "New message",
+      title: title || headline || "New message",
+      preview: (title ? facts.newest?.text ?? "" : rest.join(" ")).trim(),
       at: at ?? facts.newest?.created ?? 0,
       ...classify(facts, working),
     });

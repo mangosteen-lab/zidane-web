@@ -199,6 +199,11 @@ body {
   color: var(--text);
   font: var(--text-md)/1.55 var(--sans), var(--emoji), sans-serif;
   -webkit-font-smoothing: antialiased;
+  /* Installed on a phone, a swipe down at the top of a list is a scroll, not a
+     reload — and a stream that runs out does not start scrolling the page behind it. */
+  overscroll-behavior-y: contain;
+  /* A phone in landscape rotates the text, not the layout. */
+  -webkit-text-size-adjust: 100%;
 }
 
 h1, h2, h3, h4 { color: var(--text-strong); letter-spacing: -0.011em; }
@@ -210,6 +215,7 @@ h4 { font-size: var(--text-md); font-weight: 600; margin: 0; }
 a { color: var(--accent); text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }
 a:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 
 code, kbd, samp { font-family: var(--mono); overflow-wrap: anywhere; }
 hr { border: 0; border-top: 1px solid var(--border); margin: var(--s5) 0; }
@@ -330,6 +336,19 @@ textarea {
   font-family: var(--mono); font-size: var(--text-sm); line-height: 1.6; resize: vertical;
 }
 textarea.prose { font-family: var(--sans); font-size: var(--text-base); }
+/* A finger, rather than a pointer. Controls grow to something that can actually be hit
+   — the recommendation is around 44px and these sit under it by design, because a
+   console is dense and a row is not a button on a poster — and every field reaches the
+   16px below which iOS zooms the page on focus, which it then never zooms back. */
+@media (pointer: coarse) {
+  :root { --control: 38px; --control-sm: 34px; --control-lg: 42px; }
+  input, select, textarea, .composer-box textarea { font-size: 16px; }
+  button, .btn, a { -webkit-tap-highlight-color: transparent; }
+  .nav-link { height: 40px; }
+  .rail-item { height: 38px; }
+  .inbox-row { padding-block: var(--s3); }
+}
+
 
 .field { display: grid; gap: 5px; margin: 0 0 var(--s4); min-width: 0; }
 .field:last-child { margin-bottom: 0; }
@@ -662,7 +681,7 @@ table { width: 100%; border-collapse: collapse; }
   padding: var(--s6); background: var(--scrim); overflow-y: auto;
 }
 .modal {
-  width: min(600px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column;
+  width: min(600px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
 }
@@ -888,12 +907,15 @@ table { width: 100%; border-collapse: collapse; }
 
 /* ================================================================ 4. shell */
 
-.app { display: grid; grid-template-columns: 216px 1fr; min-height: 100vh; }
+/* `dvh` rather than `vh`: on a phone `vh` is measured against the *largest* viewport,
+   the one with the URL bar hidden, so a full-height shell is taller than the screen
+   until you scroll. */
+.app { display: grid; grid-template-columns: 216px 1fr; min-height: 100dvh; }
 
 .sidebar {
   background: var(--sidebar); color: var(--sidebar-text);
   padding: var(--s4) var(--s3); display: flex; flex-direction: column; gap: 2px;
-  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  position: sticky; top: 0; height: 100dvh; overflow-y: auto;
 }
 .brand {
   display: flex; align-items: center; gap: var(--s2);
@@ -976,7 +998,12 @@ table { width: 100%; border-collapse: collapse; }
 .toolbar { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 
 /* The login screen is the one centred page in the product. */
-.login-wrap { display: grid; place-items: center; min-height: 100vh; padding: var(--s5); }
+.login-wrap {
+  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;
+  align-items: center; min-height: 100dvh;
+  padding: calc(var(--s5) + env(safe-area-inset-top, 0px)) calc(var(--s5) + env(safe-area-inset-right, 0px))
+    calc(var(--s5) + env(safe-area-inset-bottom, 0px)) calc(var(--s5) + env(safe-area-inset-left, 0px));
+}
 .login {
   width: 360px; max-width: 100%; background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius-lg); padding: var(--s7); box-shadow: var(--shadow-md);
@@ -990,7 +1017,15 @@ table { width: 100%; border-collapse: collapse; }
   .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .sidebar {
     flex-direction: row; align-items: center; gap: var(--s1); height: auto;
-    padding: var(--s2) var(--s3); overflow-x: auto; white-space: nowrap;
+    /* Installed, the page is drawn under the status bar and under a landscape notch —
+       `viewport-fit=cover` in index.html is what asks for that — so the bar that is
+       now the top of the app is what pads for them. */
+    padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) calc(var(--s3) + env(safe-area-inset-right, 0px))
+      var(--s2) calc(var(--s3) + env(safe-area-inset-left, 0px));
+    overflow-x: auto; white-space: nowrap;
+    /* The bar scrolls sideways on a narrow screen; it should not drag the page with it. */
+    overscroll-behavior-x: contain;
+    position: sticky; top: 0; z-index: 40;
   }
   .brand { padding: 0 var(--s3) 0 var(--s1); }
   .nav-link { width: auto; }
@@ -999,11 +1034,17 @@ table { width: 100%; border-collapse: collapse; }
   .sidebar-footer { margin: 0 0 0 auto; border: 0; padding: 0; grid-auto-flow: column; align-items: center; }
   .sidebar-footer button { width: auto; }
   .theme-toggle { flex: none; }
-  .main { padding: var(--s5) var(--s4); }
+  .main {
+    padding: var(--s5) calc(var(--s4) + env(safe-area-inset-right, 0px))
+      calc(var(--s5) + env(safe-area-inset-bottom, 0px)) calc(var(--s4) + env(safe-area-inset-left, 0px));
+  }
 }
 
 @media (max-width: 560px) {
-  .main { padding: var(--s4) var(--s3); }
+  .main {
+    padding: var(--s4) calc(var(--s3) + env(safe-area-inset-right, 0px))
+      calc(var(--s4) + env(safe-area-inset-bottom, 0px)) calc(var(--s3) + env(safe-area-inset-left, 0px));
+  }
   .page-header { gap: var(--s3); }
   .page-actions { width: 100%; }
 }
@@ -1265,7 +1306,7 @@ textarea.masked {
 
 .chat-shell {
   display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: var(--s4);
-  height: calc(100vh - 168px); min-height: 440px;
+  height: calc(100dvh - 168px); min-height: 440px;
 }
 
 /* A conversation opens beside its list, not over it: the list is how you get to the
@@ -1436,7 +1477,8 @@ textarea.masked {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--text-md); font-weight: 600; color: var(--text-strong);
 }
-.inbox-when { margin-left: auto; flex: none; font-size: var(--text-xs); color: var(--muted); }
+.inbox-when { flex: none; font-size: var(--text-xs); color: var(--muted); }
+.inbox-who { flex: none; font-size: var(--text-sm); font-weight: 600; color: var(--text); }
 .inbox-where {
   flex: none; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--text-sm); font-weight: 600; color: var(--muted);
@@ -1445,7 +1487,6 @@ textarea.masked {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--text-sm); color: var(--muted);
 }
-.inbox-preview b { font-weight: 600; color: var(--text); }
 .inbox-row .unread { margin-left: auto; }
 .inbox-cause {
   flex: none; padding: 0 6px; border-radius: var(--radius-pill);
@@ -1701,10 +1742,16 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
      itself must not scroll just to reach the box you type in. */
   .chat-shell {
     grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
-    height: calc(100vh - 250px); min-height: 420px; gap: var(--s3);
+    height: calc(100dvh - 250px); min-height: 420px; gap: var(--s3);
   }
   .chat-shell.with-thread { grid-template-columns: minmax(0, 1fr); }
-  .chat-rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; max-height: 26vh; padding: var(--s2); }
+  .chat-rail { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; max-height: 26dvh; padding: var(--s2); }
+  /* A conversation that covers its list gets the screen with it. Both the rail and the
+     page title are ways of saying where you are, and the conversation's own header —
+     which has the back arrow — already does that. */
+  .chat-covering .page-header { display: none; }
+  .chat-shell.covering { grid-template-rows: minmax(0, 1fr); height: calc(100dvh - 92px); }
+  .chat-shell.covering .chat-rail { display: none; }
   .chat-rail .search-field { flex-basis: 100%; }
   .rail-item { width: auto; }
   .rail-heading { margin: 0 var(--s1); }
@@ -1713,7 +1760,34 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
   .chat-msg { grid-template-columns: 26px minmax(0, 1fr); gap: var(--s2); padding-inline: var(--s3); }
   .avatar { width: 26px; height: 26px; font-size: 10.5px; }
   .chat-header, .chat-day, .chat-composer { padding-inline: var(--s3); }
+  /* A conversation is titled by its opening line, which can be a paragraph. Two lines
+     of it is enough to know which one you are in; the rest is in the transcript a
+     finger's width below. */
+  .chat-header h2 {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; font-size: var(--text-base);
+  }
   .mention-menu { left: var(--s3); right: var(--s3); }
+  /* On a phone the screen is the budget, and a full-width page spends it on the
+     conversation. The explanation of what chat is costs a fifth of the screen and is
+     read once; the title and its actions share a line instead of stacking. */
+  .page-full .page-description { display: none; }
+  .page-full .page-header { gap: var(--s2); margin-bottom: var(--s3); flex-wrap: nowrap; align-items: center; }
+  .page-full .page-header h1 { font-size: var(--text-xl); }
+  .page-full .page-actions { width: auto; }
+  .chat-shell {
+    height: calc(100dvh - 164px); min-height: 360px;
+    /* The header of a conversation is enough of a heading; the page title above it is
+       not worth a second scroll on a 667px screen. */
+    gap: var(--s2);
+  }
+  .chat-rail { max-height: 22dvh; }
+  .chat-header { min-height: 46px; }
+  .inbox-row { padding-inline: var(--s3); }
+  .inbox-heading { margin-inline: var(--s3); }
+  /* The time and the count stop competing with the title for a line that is 360px
+     wide: the row keeps two lines, and each of them one idea. */
+  .inbox-where { max-width: 10ch; }
 }
 
 /* --- scheduled tasks -----------------------------------------------------
@@ -2073,7 +2147,7 @@ span.chat-author.chat-identity:hover { text-decoration: underline; text-underlin
    the sidebar it was opened from. It opens upward: it lives in the bottom corner. */
 .tz-panel {
   position: fixed; z-index: 30;
-  width: min(320px, calc(100vw - 16px)); max-height: min(400px, calc(100vh - 32px));
+  width: min(320px, calc(100vw - 16px)); max-height: min(400px, calc(100dvh - 32px));
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--sidebar); color: var(--sidebar-text);
   border: 1px solid var(--sidebar-border); border-radius: var(--radius);

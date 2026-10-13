@@ -2128,6 +2128,10 @@ export function Chat({ manage, open }: {
   const inbox = view === "inbox";
   const scoped = Boolean(activeRoom || activeAgent);
   const aside = wide && Boolean(topic) && (scoped || inbox);
+  // Narrow, with a conversation over the list it was opened from. On a phone that is
+  // the whole screen's worth: the rail and the page's own title are a third of it, and
+  // the conversation already says what it is and how to get back.
+  const covering = Boolean(topic) && !aside;
   const conversation = (asPanel: boolean) => <TopicView
     key={topic}
     threadId={topic}
@@ -2143,7 +2147,7 @@ export function Chat({ manage, open }: {
       : undefined}
   />;
 
-  return <section className="page-full">
+  return <section className={`page-full ${covering ? "chat-covering" : ""}`}>
     <PageHeader
       title="Chat"
       description="Talk to an agent directly or bring several together in a room. Every message starts a conversation of its own, with its own session, and replies stay inside it."
@@ -2151,7 +2155,7 @@ export function Chat({ manage, open }: {
     />
     <ErrorNotice error={error} />
     <div
-      className={`chat-shell ${aside ? "with-thread" : ""}`}
+      className={`chat-shell ${aside ? "with-thread" : ""} ${covering ? "covering" : ""}`}
       ref={shell}
       style={aside ? { "--thread-width": `${threadWidth}px` } as React.CSSProperties : undefined}
     >
@@ -2350,11 +2354,19 @@ function Inbox({ entries, rooms, agents, openThreadId, onOpen, onReadAll }: {
 
 const INBOX_ORDER: Record<InboxTier, number> = { attention: 0, working: 1, new: 2 };
 
-/** One row: what it is, where it came from, and why it is this far up the list. */
+/**
+ * One row: what it is, where it came from, and why it is this far up the list.
+ *
+ * The title gets a line to itself — on a phone it is the only thing wide enough to
+ * recognise a conversation by — and everything that qualifies it shares the next one.
+ * The speaker is named only when naming them says something: in a direct conversation
+ * with one agent, "jeff · jeff said" is the same word twice.
+ */
 function InboxRow({ entry, where, read, active, onOpen }: {
   entry: InboxEntry; where: string; read: boolean; active: boolean; onOpen: () => void;
 }) {
   const cause = INBOX_CAUSES[entry.cause];
+  const speaker = entry.newest?.author_name;
   return <button
     className={`inbox-row ${entry.tier} ${read ? "read" : ""} ${active ? "active" : ""}`}
     onClick={onOpen}
@@ -2365,14 +2377,13 @@ function InboxRow({ entry, where, read, active, onOpen }: {
       <span className="inbox-line">
         <span className="inbox-title">{entry.title}</span>
         {cause && <span className={`inbox-cause ${entry.cause}`}>{cause}</span>}
-        <span className="inbox-when">{formatAgo(entry.at)}</span>
       </span>
       <span className="inbox-line">
         <span className="inbox-where">{where}</span>
-        {entry.newest && <span className="inbox-preview">
-          <b>{entry.newest.author_name}</b>{" "}{entry.newest.text.split("\n")[0]}
-        </span>}
+        {speaker && speaker !== where && <b className="inbox-who">{speaker}</b>}
+        {entry.preview && <span className="inbox-preview">{entry.preview}</span>}
         {!read && <span className="unread">{entry.unread > 99 ? "99+" : entry.unread}</span>}
+        <span className="inbox-when">{formatAgo(entry.at)}</span>
       </span>
     </span>
   </button>;

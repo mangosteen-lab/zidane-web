@@ -212,6 +212,25 @@ describe("the inbox", () => {
     expect(stream.agentId).toBe("a1");
   });
 
+  it("never reads a row its own title twice", () => {
+    // A main stream's title *is* its newest message, so the line under it is what is
+    // left of that message — the detail under the headline — and not the headline back.
+    const detailed = inboxEntries(
+      { rooms: [], agents: [{
+        agent_id: "a9", messages: 1, last_message_at: 10, mention: false,
+        newest: said("Scheduled task “Reindex” failed.\n\nError: shard 3 unreachable", {
+          kind: "task_report", outcome: "error",
+        }),
+      }], threads: [] },
+      { "agent:a9": 1 },
+      {},
+    );
+    expect(detailed[0].title).toBe("Scheduled task “Reindex” failed.");
+    expect(detailed[0].preview).toBe("Error: shard 3 unreachable");
+    // A conversation has a title already, so its line is the whole of what was said.
+    expect(entries.find((entry) => entry.key === "thread:ordinary")!.preview).toBe("done");
+  });
+
   it("does not call a conversation broken because somebody said the word", () => {
     const talking = inboxEntries(
       { rooms: [], agents: [], threads: [conversation("t9", {
