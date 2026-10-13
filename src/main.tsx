@@ -1,4 +1,4 @@
-import { Fragment, FormEvent, ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, FormEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { AccountSchedule } from "./components/accountSchedule";
@@ -28,7 +28,7 @@ import { MyOrg, RoomDetail, RoomMember, forgetMe, isActiveMember, personLabel, u
 import { MentionToken, applyMention, mentionMatches, mentionToken } from "./lib/mentions";
 import {
   BUILT_IN_COMMANDS, ChatActivity, clockTime, CommandSigil, commandKey, commandToken,
-  conversationTotals, dayLabel, opensNewDay, sameBlock, splitCommand, unreadCount,
+  conversationTotals, dayLabel, mergeSeen, opensNewDay, sameBlock, scopeUnread, splitCommand,
 } from "./lib/chatFormat";
 import {
   exactBytes, exactTime, formatAgo, formatBytes, formatDay, formatDuration, formatElapsed,
@@ -1301,14 +1301,19 @@ const SEARCHABLE_AT = 8;
 const SEEN_KEY = "zidane.chat.seen";
 
 /**
- * How much of each conversation has been read, kept in this browser.
+ * How much of each conversation has been read.
  *
- * Read state is personal to a screen, not to an account: marking a room read on a laptop
- * should not clear the badge on a phone that never showed it. What is stored is the
- * *count* of incoming messages a conversation had when it was last looked at, and the
- * server reports the running total — two integers cannot disagree about a clock, and a
- * conversation whose history is deleted goes negative rather than stuck, which clamps to
- * nothing.
+ * The account owns this — `PUT /chat/read`, merged back on every poll — because reading
+ * something on a laptop and finding it unread on the machine in the next room is not a
+ * second opinion, it is a bug. What is stored is the *count* of incoming messages a
+ * conversation had when it was last looked at, and the server reports the running
+ * total: two integers cannot disagree about a clock, and a conversation whose history
+ * is deleted goes negative rather than stuck, which clamps to nothing.
+ *
+ * `localStorage` stays as the cache in front of it, so a badge clears on the click
+ * rather than on the next poll, and so a reload paints the right thing before the first
+ * request answers. Marks only ever go up on both sides, which is what makes the two
+ * safe to merge.
  */
 function readSeen(): Record<string, number> {
   try { return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") ?? {}; }
@@ -1317,6 +1322,19 @@ function readSeen(): Record<string, number> {
 
 function writeSeen(seen: Record<string, number>) {
   try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch { /* a full quota is not worth an error */ }
+}
+
+/**
+ * Tell the account what has been read.
+ *
+ * Fire and forget: the badge has already cleared locally, and a failed write is a badge
+ * that comes back on another machine, not something to interrupt a reader with. The
+ * server takes the larger of what it holds and what it is told, so a retry is never
+ * needed and a stale tab can do no damage.
+ */
+function pushSeen(marks: Record<string, number>) {
+  if (!Object.keys(marks).length) return;
+  void api.put("/chat/read", { marks }).catch(() => { /* the next read says it again */ });
 }
 
 /** The badge on a rail row: a count, or nothing at all. */
@@ -1938,7 +1956,7 @@ export function Chat({ manage, open }: {
       api.get<{items: Room[]}>("/rooms"),
       api.get<{items: Agent[]}>("/agents"),
       // One request for the whole rail's counters, rather than one per conversation.
-      api.get<ChatActivity>("/chat/activity").catch(() => ({ rooms: [], agents: [] })),
+      api.get<ChatActivity>("/chat/activity").catch((): ChatActivity => ({ rooms: [], agents: [] })),
     ])
       .then(([roomResult, agentResult, activityResult]) => {
         if (!live) return;
@@ -1951,7 +1969,16 @@ export function Chat({ manage, open }: {
         };
         if (fresh.rooms !== polled.current.rooms) setRooms(roomResult.items);
         if (fresh.agents !== polled.current.agents) setAgents(agentResult.items);
-        if (fresh.activity !== polled.current.activity) setActivity(activityResult);
+        if (fresh.activity !== polled.current.activity) {
+          setActivity(activityResult);
+          // What this account has read elsewhere, folded in behind whatever this
+          // browser already knows it read.
+          setSeen((current) => {
+            const merged = mergeSeen(current, activityResult.read);
+            writeSeen(merged);
+            return merged;
+          });
+        }
         polled.current = fresh;
         setError(null);
         setTarget((current) => {
@@ -1972,16 +1999,37 @@ export function Chat({ manage, open }: {
 
   // What each conversation has had said in it, and what was read.
   const totals = useMemo(() => conversationTotals(activity), [activity]);
-  const unread = (key: string) => unreadCount(totals, seen, key);
+  // A rail row stands for its main stream and every conversation opened on it.
+  const unread = (key: string) => scopeUnread(activity, totals, seen, key);
   const targetKey = target ? `${target.kind}:${target.id}` : "";
-  // Looking at a conversation reads it, and keeps reading it while it stays open.
-  useEffect(() => {
-    if (!targetKey || !(targetKey in totals)) return;
-    if (seen[targetKey] === totals[targetKey]) return;
-    const next = { ...readSeen(), ...seen, [targetKey]: totals[targetKey] };
+
+  /** Record a set of conversations as read — in this browser, and for the account. */
+  const markRead = useCallback((keys: string[]) => {
+    const marks: Record<string, number> = {};
+    for (const key of keys) {
+      // Nothing said and nothing read is nothing to record: a conversation at zero
+      // would otherwise write a mark every time somebody glanced at it.
+      if (!totals[key] || seen[key] === totals[key]) continue;
+      marks[key] = totals[key];
+    }
+    if (!Object.keys(marks).length) return;
+    const next = { ...readSeen(), ...seen, ...marks };
     writeSeen(next);
+    pushSeen(marks);
     setSeen(next);
-  }, [targetKey, totals, seen]);
+  }, [totals, seen]);
+
+  // Looking at a room or an agent reads its main stream — the list of what has been
+  // talked about — and keeps reading it while it stays open. What was said *inside* a
+  // conversation is read by opening that conversation, below: a glance at a list of
+  // twenty topics is not twenty conversations read.
+  useEffect(() => {
+    if (targetKey) markRead([targetKey]);
+  }, [targetKey, markRead]);
+  // The conversation open on the screen, wherever it was opened from.
+  useEffect(() => {
+    if (topic) markRead([`thread:${topic}`]);
+  }, [topic, markRead]);
 
   function sizeThread(next: number) {
     dragged.current = clampThread(next, shell.current?.getBoundingClientRect().width);

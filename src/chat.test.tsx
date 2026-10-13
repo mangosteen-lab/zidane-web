@@ -208,6 +208,56 @@ describe("Chat", () => {
     expect([...host.querySelectorAll("button")].some((node) => node.getAttribute("aria-label") === "All conversations")).toBe(true);
   });
 
+  it("counts a conversation's replies against its room, and reads them when it is opened", async () => {
+    localStorage.clear();
+    vi.mocked(api.put).mockResolvedValue({});
+    const unread = {
+      rooms: [{ room_id: "r1", messages: 0, last_message_at: null, newest: null, mention: false }],
+      agents: [{ agent_id: "a1", messages: 0, last_message_at: null, newest: null, mention: false }],
+      threads: [{
+        thread_id: "t1", agent_id: "a1", room_id: null, title: "fix the flaky search test",
+        status: "live", messages: 2, last_message_at: 1_760_000_100, working: false, mention: false,
+        newest: {
+          author_type: "agent", author_name: "jeff", kind: null, outcome: null,
+          text: "It races on the index refresh.", created: 1_760_000_100,
+        },
+      }],
+      // Read state is the account's: this browser has never seen any of it.
+      read: {},
+    };
+    const base = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === "/chat/activity" ? unread : base(path));
+    await mount({ open: { agentId: "a1" } });
+
+    // Looking at the agent's list of topics is not reading the replies inside them, so
+    // the badge stays on the row that leads to them.
+    const row = [...host.querySelectorAll(".rail-item")].find((node) => node.textContent?.includes("jeff"))!;
+    expect(row.querySelector(".unread")!.textContent).toBe("2");
+
+    await click(button("1 reply"));
+    // Opening the conversation reads it — for the account, not only for this browser.
+    expect(api.put).toHaveBeenCalledWith("/chat/read", { marks: { "thread:t1": 2 } });
+    expect(row.querySelector(".unread")).toBeNull();
+  });
+
+  it("takes the account's read state over its own, so a second browser agrees", async () => {
+    localStorage.clear();
+    const base = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path: string) => path === "/chat/activity"
+      ? {
+        rooms: [{ room_id: "r1", messages: 5, last_message_at: 1, newest: null, mention: false }],
+        agents: [{ agent_id: "a1", messages: 0, last_message_at: null, newest: null, mention: false }],
+        threads: [],
+        // Read on another machine; nothing in this browser knows about it.
+        read: { "room:r1": 5 },
+      }
+      : base(path));
+    await mount({ open: { agentId: "a1" } });
+    const row = [...host.querySelectorAll(".rail-item")].find((node) => node.textContent?.includes("all agents"))!;
+    expect(row.querySelector(".unread")).toBeNull();
+  });
+
   it("draws a reply the provider refused as an event, not as something the agent said", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/rooms") return { items: [{ room_id: "r1", name: "all agents", is_default: true }] };

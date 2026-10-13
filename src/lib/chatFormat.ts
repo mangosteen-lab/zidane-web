@@ -59,23 +59,107 @@ export function dayLabel(seconds: number, now: number = Date.now()): string {
   });
 }
 
-/** What `/chat/activity` answers: a running total per conversation, and when it moved. */
+/**
+ * What the newest unread message in a conversation is, for a reader deciding whether to
+ * open it. `kind` is set only on a message the control plane generated.
+ */
+export type ConversationFacts = {
+  newest: {
+    author_type: string;
+    author_name: string;
+    text: string;
+    kind: string | null;
+    outcome: string | null;
+    created: number;
+  } | null;
+  /** Written to this person by name. `@all` is a dispatch to the agents, not a mention. */
+  mention: boolean;
+};
+
+/** One unread conversation, as the inbox lists it. */
+export type ConversationActivity = ConversationFacts & {
+  thread_id: string;
+  room_id: string | null;
+  agent_id: string | null;
+  title: string;
+  status: "live" | "compacted";
+  messages: number;
+  last_message_at: number;
+  /** An agent is answering in it right now. */
+  working: boolean;
+};
+
+/**
+ * What `/chat/activity` answers: a running total per conversation, and when it moved.
+ *
+ * A room's and an agent's total is its main stream alone — every conversation opened on
+ * it counts its own, and `threads` lists the ones that are unread. `read` is what this
+ * account has read, on whichever machine it read it.
+ */
 export type ChatActivity = {
-  rooms: { room_id: string; messages: number; last_message_at: number | null }[];
-  agents: { agent_id: string; messages: number; last_message_at: number | null }[];
+  rooms: (ConversationFacts & { room_id: string; messages: number; last_message_at: number | null })[];
+  agents: (ConversationFacts & { agent_id: string; messages: number; last_message_at: number | null })[];
+  threads?: ConversationActivity[];
+  read?: Record<string, number>;
 };
 
 /**
  * Every conversation's incoming total, under one key space.
  *
- * A room and an agent could share an id without the prefix, and the browser stores read
- * state under these same keys — so they have to be unambiguous.
+ * A room and an agent could share an id without the prefix, and read state is stored
+ * under these same keys — so they have to be unambiguous. The same key space is what
+ * the server stores its marks under, so the two can be compared without translation.
  */
 export function conversationTotals(activity: ChatActivity): Record<string, number> {
   const totals: Record<string, number> = {};
   for (const room of activity.rooms ?? []) totals[`room:${room.room_id}`] = room.messages;
   for (const agent of activity.agents ?? []) totals[`agent:${agent.agent_id}`] = agent.messages;
+  for (const thread of activity.threads ?? []) totals[`thread:${thread.thread_id}`] = thread.messages;
   return totals;
+}
+
+/**
+ * Read state from two places, reconciled.
+ *
+ * Marks only ever go up — the server writes them with `$max` for the same reason — so
+ * the larger of what this browser remembers and what the account has read is the
+ * answer. A tab that has been open since before another machine read something is
+ * stale, not authoritative, and this is what stops it putting the badge back.
+ */
+export function mergeSeen(
+  local: Record<string, number>,
+  remote: Record<string, number> | undefined,
+): Record<string, number> {
+  const merged = { ...local };
+  for (const [key, count] of Object.entries(remote ?? {})) {
+    merged[key] = Math.max(merged[key] ?? 0, count);
+  }
+  return merged;
+}
+
+/**
+ * The badge on a rail row: everything unread in a room or a direct message.
+ *
+ * Its own main stream, plus every conversation opened on it — opening the list of
+ * topics reads the list, and the replies inside those conversations are still waiting.
+ */
+export function scopeUnread(
+  activity: ChatActivity,
+  totals: Record<string, number>,
+  seen: Record<string, number>,
+  key: string,
+): number {
+  const [kind, id] = splitKey(key);
+  const inside = (activity.threads ?? [])
+    .filter((thread) => (kind === "room" ? thread.room_id === id : thread.agent_id === id && !thread.room_id))
+    .reduce((sum, thread) => sum + unreadCount(totals, seen, `thread:${thread.thread_id}`), 0);
+  return unreadCount(totals, seen, key) + inside;
+}
+
+/** `room:abc` → `["room", "abc"]`; an id can contain nothing that needs escaping. */
+function splitKey(key: string): [string, string] {
+  const cut = key.indexOf(":");
+  return cut < 0 ? [key, ""] : [key.slice(0, cut), key.slice(cut + 1)];
 }
 
 /**

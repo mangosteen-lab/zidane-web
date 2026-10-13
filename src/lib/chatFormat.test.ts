@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   AVATAR_TONES, avatarTone, commandKey, commandToken, conversationTotals, dayLabel, initials,
-  opensNewDay, sameBlock, splitCommand, unreadCount,
+  mergeSeen, opensNewDay, sameBlock, scopeUnread, splitCommand, unreadCount,
 } from "./chatFormat";
+import type { ChatActivity, ConversationActivity } from "./chatFormat";
 
 const at = (iso: string) => new Date(iso).getTime() / 1000;
 
@@ -91,17 +92,49 @@ describe("dayLabel", () => {
 });
 
 describe("unread counts", () => {
-  const activity = {
-    rooms: [{ room_id: "r1", messages: 12, last_message_at: 4 }],
+  /** The facts a row carries beside its counter; irrelevant to the arithmetic. */
+  const quiet = { newest: null, mention: false };
+  const conversation = (thread_id: string, messages: number, scope: Partial<ConversationActivity>) => ({
+    thread_id, messages, room_id: null, agent_id: null, title: thread_id,
+    status: "live" as const, last_message_at: 9, working: false, ...quiet, ...scope,
+  });
+  const activity: ChatActivity = {
+    rooms: [{ room_id: "r1", messages: 12, last_message_at: 4, ...quiet }],
     agents: [
-      { agent_id: "a1", messages: 3, last_message_at: 9 },
-      { agent_id: "a2", messages: 0, last_message_at: null },
+      { agent_id: "a1", messages: 3, last_message_at: 9, ...quiet },
+      { agent_id: "a2", messages: 0, last_message_at: null, ...quiet },
     ],
   };
 
-  it("keys rooms and agents apart, so an id shared between them cannot collide", () => {
+  it("keys rooms, agents and conversations apart, so a shared id cannot collide", () => {
     expect(conversationTotals(activity)).toEqual({ "room:r1": 12, "agent:a1": 3, "agent:a2": 0 });
     expect(conversationTotals({ rooms: [], agents: [] })).toEqual({});
+    expect(conversationTotals({
+      ...activity,
+      threads: [conversation("t1", 2, { room_id: "r1" })],
+    })["thread:t1"]).toBe(2);
+  });
+
+  it("adds a room's unread conversations to its own, so opening a list reads the list", () => {
+    const withThreads: ChatActivity = {
+      ...activity,
+      threads: [
+        conversation("t1", 4, { room_id: "r1" }),
+        conversation("t2", 1, { room_id: "r1" }),
+        conversation("t3", 5, { agent_id: "a1" }),
+      ],
+    };
+    const totals = conversationTotals(withThreads);
+    // The room's main stream read, both conversations in it still unread.
+    const seen = { "room:r1": 12, "thread:t2": 1 };
+    expect(scopeUnread(withThreads, totals, seen, "room:r1")).toBe(4);
+    expect(scopeUnread(withThreads, totals, seen, "agent:a1")).toBe(8);
+  });
+
+  it("takes the larger of what this browser and the account have read", () => {
+    expect(mergeSeen({ "room:r1": 12, "agent:a1": 1 }, { "room:r1": 4, "thread:t1": 7 }))
+      .toEqual({ "room:r1": 12, "agent:a1": 1, "thread:t1": 7 });
+    expect(mergeSeen({ "room:r1": 2 }, undefined)).toEqual({ "room:r1": 2 });
   });
 
   it("counts what has arrived since the conversation was last read", () => {
