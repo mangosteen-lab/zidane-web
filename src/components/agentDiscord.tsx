@@ -6,6 +6,7 @@ import { ErrorNotice, Field, SectionHeader, SkeletonRows, Spinner, StatusBadge, 
 type DiscordBinding = {
   bot_name: string;
   discord_user_id: string;
+  discord_channel_id: string;
   status: "connected" | "connecting" | "disconnected";
 };
 type DiscordSettings = { binding: DiscordBinding | null };
@@ -21,12 +22,14 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
   const [settings, setSettings] = useState<DiscordSettings | null>(null);
   const [botToken, setBotToken] = useState("");
   const [userId, setUserId] = useState<string>();
+  const [channelId, setChannelId] = useState<string>();
+  const [savingChannel, setSavingChannel] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const toast = useToast();
   const confirm = useConfirm(setActionError);
-  const busy = saving || confirm.busy;
+  const busy = saving || savingChannel || confirm.busy;
 
   useEffect(() => {
     if (busy) return;
@@ -49,6 +52,8 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
 
   const binding = settings?.binding;
   const discordUserId = userId ?? binding?.discord_user_id ?? "";
+  const savedChannel = binding?.discord_channel_id ?? "";
+  const discordChannelId = channelId ?? savedChannel;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -70,6 +75,21 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
     }
   }
 
+  async function saveChannel(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSavingChannel(true);
+    setActionError(null);
+    try {
+      setSettings(await api.patch<DiscordSettings>(path, { discord_channel_id: discordChannelId }));
+      setChannelId(undefined);
+      toast(discordChannelId ? "Discord channel saved" : "Discord channel disabled");
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setSavingChannel(false);
+    }
+  }
+
   function disconnect() {
     confirm.ask({
       title: "Disconnect Discord bot?",
@@ -80,6 +100,7 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
         setSettings(await api.del<DiscordSettings>(path));
         setBotToken("");
         setUserId(undefined);
+        setChannelId(undefined);
         toast("Discord bot disconnected");
       },
     });
@@ -88,14 +109,17 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
   return <>
     <SectionHeader
       title="Discord"
-      description="Connect a bot so you can chat with this agent through Discord DMs."
+      description="Chat with this agent in Discord DMs or a server text channel."
       actions={binding && <StatusBadge {...statuses[binding.status]} />}
     />
     <ErrorNotice error={loadError} title="Unable to load Discord settings." />
     <ErrorNotice error={actionError} />
     {!settings && !loadError && <SkeletonRows columns={1} rows={2} />}
     {settings && <>
-      {binding && <p>Bot <strong>{binding.bot_name}</strong></p>}
+      {binding && <>
+        <p>Bot <strong>{binding.bot_name}</strong></p>
+        <p className="muted small">In Discord, send <code>!new</code> to start fresh, <code>!threads</code> to list recent conversations, or <code>!resume &lt;id&gt;</code> to switch back.</p>
+      </>}
       <form className="form-grid" onSubmit={save}>
         <Field label={binding ? "Bot token for this update" : "Bot token"} wide
           help={<><a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord Developer Portal</a> → your application → Bot. Install the bot on a server you share.</>}>
@@ -113,6 +137,19 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
           {binding && <button className="btn-secondary" type="button" onClick={disconnect} disabled={busy}>Disconnect</button>}
         </div>
       </form>
+      {binding && <form className="form-grid" onSubmit={saveChannel}>
+        <Field label="Discord text channel ID" wide
+          help="Optional. In Discord Developer Mode, right-click the text channel and choose Copy Channel ID. Enable Message Content Intent for the bot and give it permission to create and send messages in public threads. Replies are visible to people who can see the channel.">
+          <input type="text" inputMode="numeric" placeholder="Leave blank for DM-only chat"
+            value={discordChannelId} pattern="[1-9][0-9]{0,18}"
+            onChange={(event) => setChannelId(event.target.value.trim())} disabled={busy} />
+        </Field>
+        <div className="form-actions field-wide">
+          <button className="btn-secondary" type="submit" disabled={busy || discordChannelId === savedChannel}>
+            {savingChannel ? <><Spinner /> Saving…</> : "Save channel"}
+          </button>
+        </div>
+      </form>}
     </>}
     {confirm.dialog}
   </>;

@@ -7,7 +7,7 @@ import { AgentDiscord } from "./agentDiscord";
 import { ToastProvider } from "./toast";
 
 vi.mock("../lib/api", () => ({
-  api: { get: vi.fn(), put: vi.fn(), del: vi.fn() },
+  api: { get: vi.fn(), put: vi.fn(), patch: vi.fn(), del: vi.fn() },
   ApiError: class ApiError extends Error {},
 }));
 
@@ -16,7 +16,11 @@ it("saves a bot for the selected agent, clears its token and can disconnect it",
   let settings: { binding: object | null } = { binding: null };
   vi.mocked(api.get).mockImplementation(async () => settings);
   vi.mocked(api.put).mockImplementation(async () => {
-    settings = { binding: { bot_name: "Second Bot", discord_user_id: "104", status: "connected" } };
+    settings = { binding: { bot_name: "Second Bot", discord_user_id: "104", discord_channel_id: "", status: "connected" } };
+    return settings;
+  });
+  vi.mocked(api.patch).mockImplementation(async () => {
+    settings = { binding: { ...settings.binding, discord_channel_id: "205" } };
     return settings;
   });
   vi.mocked(api.del).mockImplementation(async () => {
@@ -50,6 +54,13 @@ it("saves a bot for the selected agent, clears its token and can disconnect it",
     expect(token.value).toBe("");
     expect(host.textContent).toContain("Second Bot");
     expect(host.textContent).toContain("Connected");
+
+    const channel = host.querySelector<HTMLInputElement>('input[placeholder="Leave blank for DM-only chat"]')!;
+    await act(async () => type(channel, "205"));
+    await act(async () => button(host, "Save channel").click());
+    expect(api.patch).toHaveBeenCalledWith(path, { discord_channel_id: "205" });
+    expect(channel.value).toBe("205");
+    expect(token.value).toBe("");
 
     await act(async () => button(host, "Disconnect").click());
     const dialog = document.querySelector('[role="dialog"]')!;
