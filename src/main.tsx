@@ -13,6 +13,7 @@ import {
   Toolbar, Tone, errorMessage, useConfirm,
 } from "./components/ui";
 import { AgentSchedule } from "./components/agentSchedule";
+import { AgentDiscord } from "./components/agentDiscord";
 import { AgentResources, SYNC_HELP, connectorsSupported, storageSupported, syncFromAccount } from "./components/agentStorage";
 import { AgentConnectors as AgentConnectorsPanel, ConnectorFromTemplate, ConnectorPicker } from "./components/connectors";
 import { GitIntegration, type SkillRepository } from "./components/gitIntegration";
@@ -3050,6 +3051,7 @@ const AGENT_SECTIONS: [string, string, IconName][] = [
   ["monitor", "Monitor", "pulse"],
   ["resources", "Resources", "stack"],
   ["connectors", "Connectors", "key"],
+  ["discord", "Discord", "chat"],
   ["activity", "Activity", "signal"],
   ["schedule", "Schedule", "calendar"],
   ["memory", "Memory", "book"],
@@ -3081,6 +3083,7 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
       available={agent.online && connectorsSupported(agent)}
       syncNote={<><b>Refresh</b> re-reads the agent; <b>Sync from account</b> brings across what the account shares with it.</>}
     />
+    : active === "discord" ? <AgentDiscord key={agentId} agentId={agentId} />
     : active === "activity" ? <AgentActivity agentId={agent.agent_id} open={(roomId, threadId) => navigate(`chat/room/${roomId}${threadId ? `/${threadId}` : ""}`)} />
     : active === "schedule" ? <AgentSchedule agent={agent} resume={(threadId) => navigate(`chat/${agent.agent_id}/${threadId}`)} />
     : active === "memory" ? <AgentMemory agent={agent} />
