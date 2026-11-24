@@ -322,6 +322,7 @@ export type CommandSigil = "$" | "\\";
 export const BUILT_IN_COMMANDS: { name: string; description: string }[] = [
   { name: "watch", description: "Check back every few minutes until it is done — \\watch [minutes] <what>" },
   { name: "unwatch", description: "Stop the check-back running on this conversation" },
+  { name: "checkout", description: "Clone a repository into this conversation — \\checkout <url> [ref]" },
   { name: "summarize_skill", description: "Save what this conversation worked out as a reusable skill — \\summarize_skill [name]" },
   { name: "summarize_knowledge", description: "Write this conversation up as an article the agent can search — \\summarize_knowledge [title]" },
 ];
