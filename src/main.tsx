@@ -2685,13 +2685,34 @@ function AgentIconField({ agent, updated }: { agent: Agent; updated: (agent: Age
   </div>;
 }
 
-function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agent) => void }) {
+function AgentOverview({ agent, updated, removed }: { agent: Agent; updated: (agent: Agent) => void; removed: () => void }) {
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description);
   const [capacity, setCapacity] = useState(agent.capacity);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
+  const confirm = useConfirm(setError);
+
+  function remove() {
+    const host = agent.hostname ? ` on ${agent.hostname}` : "";
+    confirm.ask({
+      title: "Remove agent?",
+      name: agent.name,
+      blurb: <>
+        It leaves this account with its direct conversations and their history, its schedule
+        reports, activity and telemetry. What it said in rooms stays. If it is still running{host}
+        it is disconnected and will not come back on its own: uninstall it there, or register it
+        again with a new key. What is on its own disk is not touched.
+      </>,
+      confirm: "Remove agent",
+      run: async () => {
+        await api.del(`/agents/${agent.agent_id}`);
+        toast(<>Removed “{agent.name}”</>);
+        removed();
+      },
+    });
+  }
 
   // The advertised catalog is dozens of models; the profile page is where they belong.
   const visibleCapabilities: Record<string, unknown> = { ...agent.capabilities };
@@ -2753,6 +2774,14 @@ function AgentOverview({ agent, updated }: { agent: Agent; updated: (agent: Agen
         <pre className="config-block">{JSON.stringify(visibleCapabilities, null, 2)}</pre>
       </div>
     </div>
+    <div className="subcard danger-zone">
+      <div>
+        <h3>Remove this agent</h3>
+        <p className="muted small">Takes it off the account, with its direct conversations. A running agent is disconnected and stays off.</p>
+      </div>
+      <button className="btn-danger" onClick={remove} disabled={busy || confirm.busy}><Icon name="trash" /> Remove agent</button>
+    </div>
+    {confirm.dialog}
   </div>;
 }
 
@@ -3075,7 +3104,7 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
     <Card><SkeletonRows columns={1} rows={1} /></Card>
   </section>;
 
-  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} />
+  const content = active === "overview" ? <AgentOverview agent={agent} updated={setAgent} removed={() => navigate("fleet")} />
     : active === "monitor" ? <AgentMonitor agent={agent} />
     : active === "resources" ? <AgentResources agent={agent} />
     : active === "connectors" ? <AgentConnectorsPanel

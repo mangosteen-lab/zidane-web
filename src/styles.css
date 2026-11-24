@@ -426,6 +426,10 @@ textarea.prose { font-family: var(--sans); font-size: var(--text-base); }
   border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--surface-2);
 }
+/* The one destructive action on a page, set apart from the settings above it. */
+.subcard.danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border-color: var(--fail-border); }
+.subcard.danger-zone h3 { margin: 0 0 4px; }
+.subcard.danger-zone p { margin: 0; }
 
 /* --- badges, dots, chips ------------------------------------------------- */
 
