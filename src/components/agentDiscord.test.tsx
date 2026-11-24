@@ -19,8 +19,8 @@ it("saves a bot for the selected agent, clears its token and can disconnect it",
     settings = { binding: { bot_name: "Second Bot", discord_user_id: "104", discord_channel_id: "", status: "connected" } };
     return settings;
   });
-  vi.mocked(api.patch).mockImplementation(async () => {
-    settings = { binding: { ...settings.binding, discord_channel_id: "205" } };
+  vi.mocked(api.patch).mockImplementation(async (_path, body) => {
+    settings = { binding: { ...settings.binding, ...(body as object) } };
     return settings;
   });
   vi.mocked(api.del).mockImplementation(async () => {
@@ -61,6 +61,13 @@ it("saves a bot for the selected agent, clears its token and can disconnect it",
     expect(api.patch).toHaveBeenCalledWith(path, { discord_channel_id: "205" });
     expect(channel.value).toBe("205");
     expect(token.value).toBe("");
+
+    const mirror = [...host.querySelectorAll<HTMLLabelElement>("label.check-field")]
+      .find((label) => label.textContent?.includes("Discord DM"))!.querySelector("input")!;
+    expect(mirror.checked).toBe(false);
+    await act(async () => mirror.click());
+    expect(api.patch).toHaveBeenLastCalledWith(path, { mirror_web: true });
+    expect(mirror.checked).toBe(true);
 
     await act(async () => button(host, "Disconnect").click());
     const dialog = document.querySelector('[role="dialog"]')!;

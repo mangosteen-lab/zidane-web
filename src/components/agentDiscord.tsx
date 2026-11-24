@@ -1,12 +1,14 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useToast } from "./toast";
-import { ErrorNotice, Field, SectionHeader, SkeletonRows, Spinner, StatusBadge, useConfirm } from "./ui";
+import { CheckField, ErrorNotice, Field, SectionHeader, SkeletonRows, Spinner, StatusBadge, useConfirm } from "./ui";
 
 type DiscordBinding = {
   bot_name: string;
   discord_user_id: string;
   discord_channel_id: string;
+  /** Also post what the agent says in web chat — replies and events — to the DM. */
+  mirror_web?: boolean;
   status: "connected" | "connecting" | "disconnected";
 };
 type DiscordSettings = { binding: DiscordBinding | null };
@@ -24,12 +26,13 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
   const [userId, setUserId] = useState<string>();
   const [channelId, setChannelId] = useState<string>();
   const [savingChannel, setSavingChannel] = useState(false);
+  const [savingMirror, setSavingMirror] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const toast = useToast();
   const confirm = useConfirm(setActionError);
-  const busy = saving || savingChannel || confirm.busy;
+  const busy = saving || savingChannel || savingMirror || confirm.busy;
 
   useEffect(() => {
     if (busy) return;
@@ -90,6 +93,19 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
     }
   }
 
+  async function saveMirror(next: boolean) {
+    setSavingMirror(true);
+    setActionError(null);
+    try {
+      setSettings(await api.patch<DiscordSettings>(path, { mirror_web: next }));
+      toast(next ? "Web chat will also post to your Discord DM" : "Web chat stays in Zidane");
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setSavingMirror(false);
+    }
+  }
+
   function disconnect() {
     confirm.ask({
       title: "Disconnect Discord bot?",
@@ -137,6 +153,15 @@ export function AgentDiscord({ agentId }: { agentId: string }) {
           {binding && <button className="btn-secondary" type="button" onClick={disconnect} disabled={busy}>Disconnect</button>}
         </div>
       </form>
+      {binding && <div className="field-wide">
+        <CheckField
+          label="Also post web chat to my Discord DM"
+          checked={Boolean(binding.mirror_web)}
+          disabled={busy}
+          onChange={(next) => void saveMirror(next)}
+        />
+        <p className="field-help">What this agent says in Zidane web chat, its scheduled-run reports and its alerts also arrive in your DM, each named by its conversation. Send <code>!resume &lt;id&gt;</code> to answer one from Discord. Rooms are not included.</p>
+      </div>}
       {binding && <form className="form-grid" onSubmit={saveChannel}>
         <Field label="Discord text channel ID" wide
           help="Optional. In Discord Developer Mode, right-click the text channel and choose Copy Channel ID. Enable Message Content Intent for the bot and give it permission to create and send messages in public threads. Replies are visible to people who can see the channel.">
