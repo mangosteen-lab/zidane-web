@@ -21,6 +21,7 @@ describe("service marks", () => {
     expect(hasServiceMark("jira")).toBe(true);
     expect(hasServiceMark("confluence")).toBe(true);
     expect(hasServiceMark("gitlab")).toBe(true);
+    expect(hasServiceMark("jenkins")).toBe(true);
     expect(hasServiceMark("http-bearer")).toBe(false);
     expect(hasServiceMark("")).toBe(false);
   });

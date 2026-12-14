@@ -106,6 +106,7 @@
      stays legible on a dark surface, which is why they are tokens at all. */
   --brand-github: #181717;
   --brand-gitlab: #e24329;
+  --brand-jenkins: #d24939;
   --brand-jira: #0052cc;
   --brand-confluence: #172b4d;
 
@@ -128,7 +129,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
     color-scheme: dark;
-    --brand-github: #e6edf3; --brand-gitlab: #fc6d26; --brand-jira: #579dff; --brand-confluence: #9dbbff;
+    --brand-github: #e6edf3; --brand-gitlab: #fc6d26; --brand-jenkins: #ef8273; --brand-jira: #579dff; --brand-confluence: #9dbbff;
     --bg: #0b1118;
     --surface: #121a23;
     --surface-2: #1a2430;
@@ -169,7 +170,7 @@
 :root.light { color-scheme: light; }
 
 :root.dark {
-  --brand-github: #e6edf3; --brand-gitlab: #fc6d26; --brand-jira: #579dff; --brand-confluence: #9dbbff;
+  --brand-github: #e6edf3; --brand-gitlab: #fc6d26; --brand-jenkins: #ef8273; --brand-jira: #579dff; --brand-confluence: #9dbbff;
   color-scheme: dark;
   --bg: #0b1118; --surface: #121a23; --surface-2: #1a2430; --surface-3: #223040;
   --text: #e6edf3; --text-strong: #f4f8fb; --muted: #98a5b5;
@@ -792,6 +793,7 @@ table { width: 100%; border-collapse: collapse; }
 .connector-card-icon.has-mark svg { width: 20px; height: 20px; }
 .connector-card-icon.mark-github, .connector-card:hover .connector-card-icon.mark-github { color: var(--brand-github); }
 .connector-card-icon.mark-gitlab, .connector-card:hover .connector-card-icon.mark-gitlab { color: var(--brand-gitlab); }
+.connector-card-icon.mark-jenkins, .connector-card:hover .connector-card-icon.mark-jenkins { color: var(--brand-jenkins); }
 .connector-card-icon.mark-jira, .connector-card:hover .connector-card-icon.mark-jira { color: var(--brand-jira); }
 .connector-card-icon.mark-confluence, .connector-card:hover .connector-card-icon.mark-confluence { color: var(--brand-confluence); }
 
@@ -865,6 +867,7 @@ table { width: 100%; border-collapse: collapse; }
 .connector-row-mark svg { width: 16px; height: 16px; display: block; }
 .mark-github { color: var(--brand-github); }
 .mark-gitlab { color: var(--brand-gitlab); }
+.mark-jenkins { color: var(--brand-jenkins); }
 .mark-jira { color: var(--brand-jira); }
 .mark-confluence { color: var(--brand-confluence); }
 
