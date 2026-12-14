@@ -234,6 +234,7 @@ export const OTHER = "More connectors";
 const TEMPLATE_ICONS: Record<string, string> = {
   "git-ssh": "key",
   github: "git",
+  jenkins: "play",
   jira: "check",
   confluence: "book",
   "http-bearer": "external",
