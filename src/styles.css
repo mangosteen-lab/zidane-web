@@ -792,8 +792,7 @@ table { width: 100%; border-collapse: collapse; }
 .connector-card-icon.has-mark svg { width: 20px; height: 20px; }
 .connector-card-icon.mark-github, .connector-card:hover .connector-card-icon.mark-github { color: var(--brand-github); }
 .connector-card-icon.mark-gitlab, .connector-card:hover .connector-card-icon.mark-gitlab { color: var(--brand-gitlab); }
-.connector-card-icon.mark-jira, .connector-card:hover .connector-card-icon.mark-gitlab { color: var(--brand-gitlab); }
-.mark-jira { color: var(--brand-jira); }
+.connector-card-icon.mark-jira, .connector-card:hover .connector-card-icon.mark-jira { color: var(--brand-jira); }
 .connector-card-icon.mark-confluence, .connector-card:hover .connector-card-icon.mark-confluence { color: var(--brand-confluence); }
 
 /* `min-width: 0` is what stops a long description forcing the row wider than the
@@ -865,6 +864,7 @@ table { width: 100%; border-collapse: collapse; }
 .connector-row-mark { flex: none; margin-top: 2px; }
 .connector-row-mark svg { width: 16px; height: 16px; display: block; }
 .mark-github { color: var(--brand-github); }
+.mark-gitlab { color: var(--brand-gitlab); }
 .mark-jira { color: var(--brand-jira); }
 .mark-confluence { color: var(--brand-confluence); }
 
