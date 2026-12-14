@@ -2,7 +2,7 @@
 import { createRoot } from "react-dom/client";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SERVICE_MARKS, ServiceMark, hasServiceMark } from "./serviceMarks";
+import { SERVICE_MARKS, ServiceMark, hasServiceMark, markKey } from "./serviceMarks";
 
 describe("service marks", () => {
   let host: HTMLDivElement;
@@ -24,6 +24,29 @@ describe("service marks", () => {
     expect(hasServiceMark("jenkins")).toBe(true);
     expect(hasServiceMark("http-bearer")).toBe(false);
     expect(hasServiceMark("")).toBe(false);
+  });
+
+  it("finds the mark from the name a person typed, not just the template slug", () => {
+    // An agent's copy of a connector knows only its folder name, so this is the lookup
+    // that decides whether the row on an agent's page has a logo at all.
+    expect(markKey("Jenkins")).toBe("jenkins");
+    expect(markKey(" GitHub ")).toBe("github");
+    // A suffix telling two controllers apart keeps the mark.
+    expect(markKey("jenkins-qa")).toBe("jenkins");
+    expect(markKey("Jira (cloud)")).toBe("jira");
+    // But a name that merely mentions a service does not borrow its logo.
+    expect(markKey("my-jenkins")).toBe("");
+    expect(markKey("notes-about-gitlab")).toBe("");
+    expect(markKey("")).toBe("");
+  });
+
+  it("gives a class suffix the stylesheet can actually match", () => {
+    // `mark-Jenkins` matches no rule — class selectors are case-sensitive — and a name
+    // with a space in it would emit two classes instead of one.
+    render(<ServiceMark template="Jenkins" />);
+    expect(host.querySelector("svg")).not.toBeNull();
+    expect(markKey("Jenkins Prod")).toBe("jenkins");
+    expect(markKey("Jenkins Prod")).not.toContain(" ");
   });
 
   it("draws a real path, not a placeholder", () => {

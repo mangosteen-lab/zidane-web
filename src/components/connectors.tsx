@@ -30,7 +30,7 @@ import { DEFAULT_SCOPE, type Scope, toggleAgent } from "../lib/scope";
 import { SYNC_HELP, syncFromAccount } from "./agentStorage";
 import { IconButton } from "./controls";
 import { Icon } from "./icons";
-import { ServiceMark, hasServiceMark } from "./serviceMarks";
+import { ServiceMark, hasServiceMark, markKey } from "./serviceMarks";
 import { useToast } from "./toast";
 import { Card, EmptyState, ErrorNotice, Field, Modal, PageHeader, SectionHeader, SkeletonList, Spinner, StatusText } from "./ui";
 
@@ -52,7 +52,7 @@ export function ConnectorCard({ template, onPick }: {
     {/* The real mark where there is one, so the row is found by silhouette rather than
         read; the generic set otherwise, so a new connector is never a blank square. */}
     <span
-      className={`connector-card-icon${mark ? ` has-mark mark-${template.template}` : ""}`}
+      className={`connector-card-icon${mark ? ` has-mark mark-${markKey(template.template)}` : ""}`}
       aria-hidden="true"
     >
       {mark ? <ServiceMark template={template.template} /> : <Icon name={iconFor(template) as never} />}
@@ -265,7 +265,7 @@ export function ConnectorFromTemplate({ template, agents, done, cancel }: {
   return <section className="page">
     <PageHeader
       title={<span className="connector-heading">
-        {hasServiceMark(template.template) && <span className={`connector-heading-mark mark-${template.template}`}>
+        {hasServiceMark(template.template) && <span className={`connector-heading-mark mark-${markKey(template.template)}`}>
           <ServiceMark template={template.template} />
         </span>}
         Add {template.title}
@@ -498,7 +498,7 @@ function ConnectorRow({ item, checking, disabled, onCheck }: {
   const rest = item.secret_values.slice(2);
   return <li className="connector-row">
     <div className="connector-row-main">
-      {hasServiceMark(item.name) && <span className={`connector-row-mark mark-${item.name}`} aria-hidden="true">
+      {hasServiceMark(item.name) && <span className={`connector-row-mark mark-${markKey(item.name)}`} aria-hidden="true">
         <ServiceMark template={item.name} />
       </span>}
       <span className="connector-row-text">

@@ -33,9 +33,30 @@ export const SERVICE_MARKS: Record<string, string> = {
     "M.87 18.257c-.248.382-.53.875-.763 1.245a.764.764 0 0 0 .255 1.04l4.965 3.054a.764.764 0 0 0 1.058-.26c.199-.332.454-.763.733-1.221 1.967-3.247 3.945-2.853 7.508-1.146l4.957 2.337a.764.764 0 0 0 1.028-.382l2.364-5.346a.764.764 0 0 0-.382-1 599.851 599.851 0 0 1-4.965-2.361C10.911 10.97 5.224 11.185.87 18.257zM23.131 5.743c.249-.405.531-.875.764-1.25a.764.764 0 0 0-.256-1.034L18.675.404a.764.764 0 0 0-1.058.26c-.195.335-.451.763-.734 1.225-1.966 3.246-3.945 2.85-7.508 1.146L4.437.694a.764.764 0 0 0-1.027.382L1.046 6.422a.764.764 0 0 0 .382 1c1.039.49 3.105 1.467 4.965 2.361 6.698 3.246 12.392 3.029 16.738-4.04z",
 };
 
-/** True when this template has a mark of its own rather than a generic icon. */
+/**
+ * Which mark a connector wears, given it is usually looked up by the name a person
+ * typed rather than by the template it came from.
+ *
+ * An agent's copy carries no record of its template — the folder name is all it has —
+ * and the name is free text, so `Jenkins` and `jenkins-qa` have to find the same mark
+ * that `jenkins` does. Matching is on the first word only: guessing from anywhere
+ * inside the string is how a connector called `notes-about-gitlab` ends up wearing
+ * GitLab's logo, so `my-jenkins` deliberately gets none.
+ *
+ * The result is also the class suffix, which is the other half of the reason this is
+ * not just a lowercase compare: `mark-Jenkins` matches no rule in the stylesheet, and
+ * a name with a space in it would emit two classes.
+ */
+export function markKey(name: string): string {
+  const lower = (name ?? "").trim().toLowerCase();
+  if (lower in SERVICE_MARKS) return lower;
+  const first = lower.match(/^[a-z0-9]+/)?.[0] ?? "";
+  return first in SERVICE_MARKS ? first : "";
+}
+
+/** True when this connector has a mark of its own rather than a generic icon. */
 export function hasServiceMark(template: string): boolean {
-  return template in SERVICE_MARKS;
+  return markKey(template) !== "";
 }
 
 /**
@@ -45,7 +66,7 @@ export function hasServiceMark(template: string): boolean {
  * used, so announcing the logo as well would only repeat it.
  */
 export function ServiceMark({ template, className }: { template: string; className?: string }) {
-  const path = SERVICE_MARKS[template];
+  const path = SERVICE_MARKS[markKey(template)];
   if (!path) return null;
   return <svg
     viewBox="0 0 24 24"

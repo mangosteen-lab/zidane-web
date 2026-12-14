@@ -21,7 +21,7 @@ import { TimezoneSelect } from "./components/timezone";
 import { useTimezone } from "./lib/timezone";
 import { usePwa } from "./lib/pwa";
 import { KnowledgeRepoForm, type SkillTemplate, SkillTemplatePicker } from "./components/skillTemplates";
-import { ServiceMark, hasServiceMark } from "./components/serviceMarks";
+import { ServiceMark, hasServiceMark, markKey } from "./components/serviceMarks";
 import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
@@ -4263,10 +4263,13 @@ export function AccountConnectors() {
           <tbody>
             {!loaded ? <SkeletonRows columns={7} /> : shown.map((item) => <tr key={item.connector_id}>
               <td><div className="connector-row-name">
-                {item.source?.template && hasServiceMark(item.source.template) && <span
-                  className={`connector-row-mark mark-${item.source.template}`}
+                {/* The template it came from where there is one, and the name
+                    otherwise — a hand-written connector called `jenkins` is as much a
+                    Jenkins connector as one copied from the catalog. */}
+                {hasServiceMark(item.source?.template || item.name) && <span
+                  className={`connector-row-mark mark-${markKey(item.source?.template || item.name)}`}
                   aria-hidden="true"
-                ><ServiceMark template={item.source.template} /></span>}
+                ><ServiceMark template={item.source?.template || item.name} /></span>}
                 <ResourceName
                   name={item.title || item.name}
                   secondary={item.title !== item.name ? item.name : undefined}
