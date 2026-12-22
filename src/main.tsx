@@ -22,6 +22,7 @@ import { useTimezone } from "./lib/timezone";
 import { usePwa } from "./lib/pwa";
 import { KnowledgeRepoForm, type SkillTemplate, SkillTemplatePicker } from "./components/skillTemplates";
 import { ServiceMark, hasServiceMark, markKey } from "./components/serviceMarks";
+import { headlessLoginMethod, preferredLoginMethod } from "./lib/llmAuth";
 import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
@@ -2860,7 +2861,7 @@ function AgentModels({ agent }: { agent: Agent }) {
   }
   async function answerPrompt() {
     if (!flow?.prompt) return;
-    const value = promptValue || flow.prompt.options?.find((option) => option.id === "device_code")?.id || flow.prompt.options?.[0]?.id || "";
+    const value = promptValue || preferredLoginMethod(flow.prompt.options);
     try {
       await api.post(`/agents/${agent.agent_id}/llm-auth/${flow.flow_id}/input`, { prompt_id: flow.prompt.prompt_id, value });
       setPromptValue(""); setFlow({ ...flow, status: "running", prompt: undefined });
@@ -2949,11 +2950,20 @@ function AgentModels({ agent }: { agent: Agent }) {
             {flow.prompt && <div className="auth-prompt">
               <p>{flow.prompt.message}</p>
               {flow.prompt.type === "select"
-                ? <select
+                ? <>
+                  <select
                     aria-label={flow.prompt.message}
-                    value={promptValue || flow.prompt.options?.find((option) => option.id === "device_code")?.id || flow.prompt.options?.[0]?.id || ""}
+                    value={promptValue || preferredLoginMethod(flow.prompt.options)}
                     onChange={(event) => setPromptValue(event.target.value)}
                   >{flow.prompt.options?.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select>
+                  {/* Said once, where the choice is made: a browser login redirects to
+                      a port on the agent's machine, which is not the one reading this. */}
+                  {headlessLoginMethod(flow.prompt.options) && <p className="muted small">
+                    A browser login sends the provider back to <code>localhost</code> on
+                    the agent's own host, so it only completes if you are signed in there.
+                    The headless method shows you a code to paste here instead.
+                  </p>}
+                </>
                 : <input value={promptValue} aria-label={flow.prompt.message} placeholder={flow.prompt.placeholder || "Paste the authorization result"} onChange={(event) => setPromptValue(event.target.value)} />}
               <button className="btn-secondary" onClick={answerPrompt} disabled={flow.prompt.type !== "select" && !promptValue}>Continue</button>
             </div>}
