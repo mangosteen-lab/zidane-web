@@ -73,6 +73,38 @@ describe("Fleet", () => {
     expect(warning.getAttribute("title")).toContain("Models page");
   });
 
+  it("stops calling an agent Online when its provider is refusing to serve it", async () => {
+    const minutes = (count: number) => Date.now() + count * 60_000;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/agents") {
+        return { items: [
+          // Passes on its own, and says when: amber, with the wait on the badge.
+          agent("limited", {
+            telemetry: { llm: { provider: "openai", model: "gpt-6-astra" } },
+            llm_block: { reason: "rate_limit", since: Date.now() - 30_000, until: minutes(45) },
+          }),
+          // Needs money or a sign-in: red, because the agent cannot answer at all and
+          // nothing it does will change that.
+          agent("broke", {
+            telemetry: { llm: { provider: "openai", model: "gpt-6-astra" } },
+            llm_block: { reason: "quota", since: Date.now() - 60_000 },
+          }),
+          agent("fine", { telemetry: { llm: { provider: "anthropic", model: "claude-opus-5-5" } } }),
+        ] };
+      }
+      throw new Error(`unexpected ${path}`);
+    });
+    await mount();
+    const badges = [...host.querySelectorAll(".status-badge")];
+    expect(badges.map((node) => node.textContent)).toEqual([
+      "Rate limited · 45m", "Out of quota", "Online",
+    ]);
+    expect(badges[0].className).toContain("tone-warn");
+    expect(badges[0].getAttribute("title")).toContain("nothing here needs fixing");
+    expect(badges[1].className).toContain("tone-danger");
+    expect(badges[1].getAttribute("title")).toContain("Waiting will not help");
+  });
+
   it("says which agents are behind the newest release, and where to upgrade them", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/agents") {

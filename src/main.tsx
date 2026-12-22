@@ -23,6 +23,7 @@ import { usePwa } from "./lib/pwa";
 import { KnowledgeRepoForm, type SkillTemplate, SkillTemplatePicker } from "./components/skillTemplates";
 import { ServiceMark, hasServiceMark, markKey } from "./components/serviceMarks";
 import { headlessLoginMethod, preferredLoginMethod } from "./lib/llmAuth";
+import { modelBlockAdvice, modelBlockState, type ModelBlock } from "./lib/modelBlock";
 import type { Connector, ConnectorTemplate, TemplateInput } from "./lib/connectors";
 import { api, download, isAuthenticated, login, logout, signup } from "./lib/api";
 import { AgentAvatar, AgentIcon, IconBearer } from "./lib/agentIcon";
@@ -54,6 +55,8 @@ type Agent = {
   hostname?: string; platform?: string; arch?: string;
   /** The newest release this server knows of, and whether this agent is behind it. */
   latest_version?: string | null; update_available?: boolean;
+  /** What the model provider said the last time this agent tried, while it still holds. */
+  llm_block?: ModelBlock | null;
   /** Set on an agent in a shared room that this account does not own. */
   owner?: { user_id: string; display_name: string };
 };
@@ -134,7 +137,7 @@ type AgentKey = { key_id: string; name: string; prefix: string; created_at: numb
  * The word is always drawn beside the colour: `Working…` is what carries the state to
  * a screen reader and to anyone who does not see teal as teal.
  */
-type Presenting = { online: boolean; working?: boolean; telemetry?: Record<string, any> };
+type Presenting = { online: boolean; working?: boolean; telemetry?: Record<string, any>; llm_block?: ModelBlock | null };
 
 /**
  * Whether the agent has told us which model it runs under.
@@ -160,7 +163,41 @@ function presenceOf(agent: Presenting): { tone: Tone; label: string; pulse?: boo
   if (!hasModel(agent)) {
     return { tone: "warn", label: "No model", title: "This agent is connected but has no model selected. Choose a provider and model on its Models page — until then it cannot answer." };
   }
+  // Connected, with a model, and the provider refusing to serve it. Online was a true
+  // statement about the socket and a misleading one about the agent: this is the same
+  // argument as No model, one step further along.
+  const blocked = modelBlockState(agent.llm_block);
+  if (blocked) return { tone: blocked.tone, label: blocked.label, title: blocked.title };
   return { tone: "ok", label: "Online" };
+}
+
+
+/**
+ * The sentence behind the badge, where there is room for one.
+ *
+ * `Presence` can only afford two words in a rail. This is the rest of it: what the
+ * provider said, whether anything else is configured to answer with, and the one
+ * action that would end it. `alternatives` is the count of other saved profiles —
+ * only a page that has loaded them can know, which is why it is passed in rather
+ * than read here.
+ */
+function ModelBlockNotice({ agent, alternatives, onFix }: {
+  agent: Agent; alternatives?: number; onFix?: () => void;
+}) {
+  const state = modelBlockState(agent.llm_block);
+  if (!state) return null;
+  const block = agent.llm_block!;
+  return <Banner
+    tone={state.tone}
+    action={onFix ? <button className="btn-secondary btn-sm" onClick={onFix}>Open Models</button> : undefined}
+  >
+    <b>{state.label}</b> <span className="muted small">· last refused {formatAgo(block.since)}</span>
+    <div>{state.title}</div>
+    {alternatives !== undefined && <div>{modelBlockAdvice(state, alternatives)}</div>}
+    {/* The provider's own words, already redacted on the agent: the category is a
+        guess made from them, and somebody debugging needs the original. */}
+    {block.detail && <div className="muted small ellipsis" title={block.detail}>{block.detail}</div>}
+  </Banner>;
 }
 
 /**
@@ -2894,6 +2931,7 @@ function AgentModels({ agent }: { agent: Agent }) {
       actions={<button className="btn-secondary" onClick={load}><Icon name="refresh" /> Refresh</button>}
     />
     <ErrorNotice error={error} />
+    <ModelBlockNotice agent={agent} alternatives={Math.max(0, profiles.length - 1)} />
 
     <div className="llm-wizard">
       <div className="wizard-step">
@@ -3141,6 +3179,9 @@ function AgentPage({ agentId, section, navigate }: { agentId: string; section: s
       </>}
     />
     <ErrorNotice error={error} />
+    {/* Above the tabs, because it is true of the agent rather than of one of them,
+        and the page it sends you to is one of the tabs. */}
+    <ModelBlockNotice agent={agent} onFix={() => navigate(`agents/${agent.agent_id}/models`)} />
     <div className="agent-layout">
       <aside className="card agent-nav">
         {AGENT_SECTIONS.map(([key, label, icon]) => <button
