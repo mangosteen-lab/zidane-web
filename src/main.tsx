@@ -2833,7 +2833,7 @@ function secretValueNames(maps: ConfigMap[], agentId: string): string[] {
   return [...names].sort();
 }
 
-function AgentModels({ agent }: { agent: Agent }) {
+export function AgentModels({ agent }: { agent: Agent }) {
   const catalog = modelCatalogFromCapabilities(agent.capabilities);
   const initialSelection = defaultModelSelection(catalog);
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -2847,6 +2847,11 @@ function AgentModels({ agent }: { agent: Agent }) {
   const [flow, setFlow] = useState<LLMAuthFlow | null>(null);
   const [promptValue, setPromptValue] = useState("");
   const [profile, setProfile] = useState({ name: "", model: initialSelection.model, base_url: "", api: "", thinking_level: "medium" });
+  // The profile the form is editing, or "" while it is composing a new one. A saved
+  // profile is mostly a model id and a reasoning level, and changing the model is the
+  // ordinary reason to come to this page — deleting and retyping it lost the name, the
+  // endpoint and which agent was using it.
+  const [editing, setEditing] = useState("");
   const availableModels = selectedProvider?.models ?? [];
   const toast = useToast();
   const confirm = useConfirm(setError);
@@ -2905,13 +2910,47 @@ function AgentModels({ agent }: { agent: Agent }) {
     }
     catch (exception) { setError(exception); }
   }
-  async function createProfile() {
+  function beginEditProfile(item: Profile) {
+    setEditing(item.profile_id);
+    setError(null);
+    setProviderId(item.provider);
+    setProfile({
+      name: item.name,
+      model: item.model,
+      base_url: item.base_url ?? "",
+      api: item.api ?? "",
+      thinking_level: item.thinking_level,
+    });
+  }
+  function cancelEditProfile() {
+    setEditing("");
+    setProfile((current) => ({ ...current, name: "" }));
+  }
+  async function saveProfile() {
     if (!selectedProvider) return;
+    const edited = profiles.find((item) => item.profile_id === editing);
+    const body = {
+      ...profile,
+      provider: selectedProvider.id,
+      base_url: profile.base_url || null,
+      api: profile.api || null,
+      // A new profile is the one you came to use. An edited one keeps the standing it
+      // had: changing the model of the agent's live profile must not quietly demote
+      // it, and editing a standby must not quietly promote it over what is running.
+      set_default: edited ? Boolean(edited.is_default) : true,
+    };
     try {
-      await api.post<Profile>(`/agents/${agent.agent_id}/llm-profiles`, { ...profile, provider: selectedProvider.id, base_url: profile.base_url || null, api: profile.api || null, set_default: true });
+      if (edited) {
+        await api.put<Profile>(`/agents/${agent.agent_id}/llm-profiles/${edited.profile_id}`, body);
+      } else {
+        await api.post<Profile>(`/agents/${agent.agent_id}/llm-profiles`, body);
+      }
+      setEditing("");
       setProfile((current) => ({ ...current, name: "" }));
       await load();
-      toast("LLM profile saved and in use");
+      toast(edited
+        ? (edited.is_default ? "Profile updated — the agent answers with it from its next prompt" : "Profile updated")
+        : "LLM profile saved and in use");
     }
     catch (exception) { setError(exception); }
   }
@@ -3013,7 +3052,12 @@ function AgentModels({ agent }: { agent: Agent }) {
       </div>
 
       <div className={`wizard-step ${!connected ? "locked" : ""}`}>
-        <div className="step-title"><span>3</span><div><h3>Choose model</h3><p className="muted small">Model selection unlocks once provider sign-in succeeds.</p></div></div>
+        <div className="step-title"><span>3</span><div>
+          <h3>{editing ? "Edit profile" : "Choose model"}</h3>
+          <p className="muted small">{editing
+            ? "Changing a saved profile. The agent picks it up on its next prompt; a conversation already running finishes on the model it started with."
+            : "Model selection unlocks once provider sign-in succeeds."}</p>
+        </div></div>
         {connected ? <>
           <div className="agent-form">
             <Field label="Profile name" wide>
@@ -3041,7 +3085,12 @@ function AgentModels({ agent }: { agent: Agent }) {
               </select>
             </div>
           </details>
-          <button className="btn-primary" onClick={createProfile} disabled={!profile.name.trim() || !profile.model}>Save and use profile</button>
+          <div className="row">
+            <button className="btn-primary" onClick={saveProfile} disabled={!profile.name.trim() || !profile.model}>
+              {editing ? "Save changes" : "Save and use profile"}
+            </button>
+            {editing && <button className="btn-secondary" onClick={cancelEditProfile}>Cancel</button>}
+          </div>
         </> : <EmptyState icon="lock" title="Sign in first" blurb="Complete provider sign-in to choose a model." compact />}
       </div>
     </div>
@@ -3050,13 +3099,14 @@ function AgentModels({ agent }: { agent: Agent }) {
       <SectionHeader title="Saved profiles" level={3} />
       {profiles.length ? <div className="table-wrap"><table className="data-table">
         <thead><tr><th>Profile</th><th>Provider</th><th>Reasoning</th><th>Status</th><th /></tr></thead>
-        <tbody>{profiles.map((item) => <tr key={item.profile_id}>
-          <td><b>{item.name}</b></td>
+        <tbody>{profiles.map((item) => <tr key={item.profile_id} className={editing === item.profile_id ? "row-editing" : undefined}>
+          <td><b>{item.name}</b>{editing === item.profile_id && <span className="muted small"> · editing</span>}</td>
           <td className="mono muted">{item.provider} / {item.model}</td>
           <td className="muted">{item.thinking_level}</td>
           <td>{item.is_default ? <StatusBadge tone="ok" label="In use" /> : <span className="muted small">Standby</span>}</td>
           <td className="row-actions"><div className="row">
             <button className="btn-secondary btn-sm" disabled={item.is_default} onClick={() => api.put(`/agents/${agent.agent_id}/llm-profile/${item.profile_id}`, {}).then(load).then(() => toast("Profile in use")).catch(setError)}>Use</button>
+            <button className="btn-secondary btn-sm" onClick={() => beginEditProfile(item)}>Edit</button>
             <OverflowMenu label={`More actions for ${item.name}`}>
               <MenuItem icon="trash" danger disabled={item.is_default} onClick={() => removeProfile(item)}>Delete profile…</MenuItem>
             </OverflowMenu>

@@ -524,6 +524,10 @@ table { width: 100%; border-collapse: collapse; }
 .data-table tbody tr { transition: background-color var(--fast); }
 .data-table tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
 .data-table tbody tr:last-child td { border-bottom: none; }
+/* The row a form above is currently editing, so a field that filled itself has
+   a visible cause. Accent-tinted rather than toned: it is a pointer, not a state. */
+.data-table tbody tr.row-editing { background: var(--accent-soft); }
+.data-table tbody tr.row-editing:hover { background: var(--accent-soft); }
 .data-table .row-actions { width: 1%; text-align: right; white-space: nowrap; }
 .data-table .row-actions .row { justify-content: flex-end; flex-wrap: nowrap; gap: 6px; }
 .data-table td .muted { color: var(--muted); }
