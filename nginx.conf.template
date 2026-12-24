@@ -38,7 +38,12 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     add_header Cache-Control $zidane_cache_control always;
-    add_header Content-Security-Policy "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
+    # `blob:` in img-src is what lets an agent's own face be drawn. An icon is fetched
+    # with the bearer token (`blobUrl` in lib/api.ts) and handed to an <img> as an object
+    # URL, which `'self' data:` alone refuses — silently, the way CSP always does: the
+    # request succeeds with 200 and the picture simply never appears. It grants nothing:
+    # a blob URL can only be minted by same-origin script out of bytes it already holds.
+    add_header Content-Security-Policy "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
 
     # SPA: unknown paths are client-side routes, not 404s.
     location / {
